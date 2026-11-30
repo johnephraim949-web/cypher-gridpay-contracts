@@ -16,7 +16,7 @@ dependencies = [
 redis = ["redis>=5,<9"]
 test = [
     "pytest>=8,<9",
-    "pytest-cov>=5,<7",
+    "pytest-cov>=5,<8",
 ]
 
 [tool.pytest.ini_options]
