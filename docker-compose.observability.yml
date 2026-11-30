@@ -17,7 +17,7 @@ name: stellar-observability
 
 services:
   otel-collector:
-    image: otel/opentelemetry-collector-contrib:0.104.0
+    image: otel/opentelemetry-collector-contrib:0.166.0
     container_name: otel-collector
     profiles: ["observability"]
     command:
@@ -50,7 +50,7 @@ services:
       - observability
 
   loki:
-    image: grafana/loki:2.9.8
+    image: grafana/loki:3.7.10
     container_name: loki
     profiles: ["observability"]
     command:
@@ -70,7 +70,7 @@ services:
       - observability
 
   tempo:
-    image: grafana/tempo:2.5.0
+    image: grafana/tempo:3.1.1
     container_name: tempo
     profiles: ["observability"]
     command:
@@ -92,7 +92,7 @@ services:
       - observability
 
   grafana:
-    image: grafana/grafana:11.1.0
+    image: grafana/grafana:13.3.2
     container_name: grafana
     profiles: ["observability"]
     ports:
