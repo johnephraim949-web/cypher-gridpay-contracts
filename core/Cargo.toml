@@ -8,7 +8,7 @@ members = [
 ]
 
 [workspace.dependencies]
-soroban-sdk = "29"
+soroban-sdk = "30"
 test_utils = { path = "test_utils" }
 
 [profile.release]
