@@ -46,7 +46,7 @@ jobs:
       guarded: ${{ steps.guard.outputs.guarded }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.event.inputs.release_candidate || github.ref }}
 
@@ -108,7 +108,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.event.inputs.release_candidate || github.ref }}
 
@@ -165,7 +165,7 @@ jobs:
 
       - name: Upload dry-run logs
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: canary-dry-run-migration
           path: ${{ env.REPORT_PATH }}/dry-run-*
@@ -184,12 +184,12 @@ jobs:
       upgrade_gas: ${{ steps.upgrade.outputs.upgrade_gas }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.event.inputs.release_candidate || github.ref }}
 
       - name: Download WASM artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: ${{ github.event.inputs.wasm_artifact_name || 'soroban-wasm' }}
           path: wasm
@@ -237,7 +237,7 @@ jobs:
 
       - name: Upload upgrade logs
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: canary-wasm-upgrade
           path: ${{ env.REPORT_PATH }}/wasm-upgrade.log
@@ -256,7 +256,7 @@ jobs:
       schema_versions: ${{ steps.migrate.outputs.schema_versions }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.event.inputs.release_candidate || github.ref }}
 
@@ -330,7 +330,7 @@ jobs:
 
       - name: Upload migration logs
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: canary-stepped-migration
           path: |
@@ -349,7 +349,7 @@ jobs:
       probes_passed: ${{ steps.probes.outputs.probes_passed }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.event.inputs.release_candidate || github.ref }}
 
@@ -378,7 +378,7 @@ jobs:
 
       - name: Upload probe logs
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: canary-smoke-probes
           path: ${{ env.REPORT_PATH }}/smoke-probes.log
@@ -394,7 +394,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.event.inputs.release_candidate || github.ref }}
 
@@ -422,7 +422,7 @@ jobs:
 
       - name: Upload emergency pause log
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: canary-emergency-pause
           path: emergency-pause.log
@@ -442,12 +442,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.event.inputs.release_candidate || github.ref }}
 
       - name: Download all canary artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: artifacts
         continue-on-error: true
@@ -542,7 +542,7 @@ jobs:
           cat "${REPORT_PATH}/upgrade-readiness-report.md" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Upgrade Readiness Report
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: upgrade-readiness-report
           path: ${{ env.REPORT_PATH }}/upgrade-readiness-report.*
