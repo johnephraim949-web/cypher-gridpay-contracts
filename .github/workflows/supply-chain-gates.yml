@@ -56,7 +56,7 @@ jobs:
 
       - name: Upload SARIF to Code Scanning
         if: always() && hashFiles(format('audit-{0}.sarif', matrix.workspace)) != ''
-        uses: github/codeql-action/upload-sarif@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v3
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v3
         with:
           sarif_file: audit-${{ matrix.workspace }}.sarif
           category: cargo-audit-${{ matrix.workspace }}
@@ -72,7 +72,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: EmbarkStudios/cargo-deny-action@17aeb3c839e42274e2b8adf721c8c65edfdc74dd # v2
+      - uses: EmbarkStudios/cargo-deny-action@81891abc19297b21343b15ef67dc61e4aea74fda # v2
         with:
           manifest-path: ${{ matrix.workspace }}/Cargo.toml
           command: check advisories licenses bans sources

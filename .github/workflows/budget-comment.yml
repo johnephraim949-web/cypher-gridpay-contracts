@@ -41,7 +41,7 @@ jobs:
     steps:
       - name: Download budget-comparison artifact
         id: dl
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           run-id: ${{ github.event.workflow_run.id }}
           name: budget-comparison
@@ -52,7 +52,7 @@ jobs:
       - name: Find PR by head SHA
         id: pr
         if: ${{ steps.dl.outcome == 'success' }}
-        uses: actions/github-script@v7
+        uses: actions/github-script@v9
         with:
           script: |
             const sha = context.payload.workflow_run.head_sha;
@@ -72,7 +72,7 @@ jobs:
 
       - name: Post / update sticky comment
         if: ${{ steps.pr.outputs.number }}
-        uses: actions/github-script@v7
+        uses: actions/github-script@v9
         with:
           script: |
             const fs = require('fs');
