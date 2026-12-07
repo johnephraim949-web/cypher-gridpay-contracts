@@ -50,7 +50,7 @@ services:
       - observability
 
   loki:
-    image: grafana/loki:3.7.10
+    image: grafana/loki:3.7.11
     container_name: loki
     profiles: ["observability"]
     command:
