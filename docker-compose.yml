@@ -6,7 +6,7 @@
 # The healthchecks assume `curl` exists in the images; verify on first run.
 services:
   stellar-quickstart:
-    image: stellar/quickstart:testing@sha256:228ce30e9e523213c0ed15ec0069283017a183f8745c4676b24c017f311046bf
+    image: stellar/quickstart:testing@sha256:9db8f6d1632695a2563e97066b3bd61c3a93d3fd3c1900c21f32912a29f81f44
     container_name: stellar-quickstart
     restart: unless-stopped
     ports:
@@ -50,7 +50,7 @@ services:
   # the standalone network and writes /shared/local-manifest.json (the
   # `gridpay-shared` volume). Requires WASM artifacts built beforehand (`make build`).
   gridpay-bootstrap:
-    image: stellar/stellar-cli:latest@sha256:bc1073aecfc5dd0974b76331162c7fff09b7793cd8aaa79b3a1d918363937f05
+    image: stellar/stellar-cli:latest@sha256:64719baf40d73d2eaada518b3e8e71612324716fb199966a4d82ee602af05fe3
     profiles: ["seed"]
     restart: "no"
     depends_on:
