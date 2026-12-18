@@ -107,6 +107,11 @@ function randomId(prefix: string): string {
   return `${prefix}_${Math.random().toString(36).slice(2, 11)}`
 }
 
+function readEnv(key: string): string | undefined {
+  const env = (import.meta as unknown as { env?: Record<string, string | undefined> }).env
+  return env?.[key]
+}
+
 export class MerchantApi extends ApiClient {
   private webhooks: Webhook[] = []
   private apiKeys: ApiKey[] = []
@@ -115,10 +120,23 @@ export class MerchantApi extends ApiClient {
     minimumThreshold: '100.00',
     settlementAsset: 'USDC',
   }
+  private readonly useMock: boolean
 
-  constructor(isProduction = false) {
-    super('', isProduction)
-    this.seed()
+  constructor(isProduction = false, options: { baseUrl?: string; useMock?: boolean } = {}) {
+    const envBaseUrl = readEnv('VITE_API_BASE_URL')
+    const envUseMock = readEnv('VITE_USE_MOCK_API')
+    const baseUrl = options.baseUrl ?? envBaseUrl ?? ''
+    const useMock = options.useMock ?? (envUseMock === 'true' || !baseUrl)
+    super(useMock ? '' : baseUrl, isProduction)
+    this.useMock = useMock
+    if (useMock) {
+      this.seed()
+    }
+  }
+
+  /** True when requests are served by the in-memory mock store. */
+  isMockMode(): boolean {
+    return this.useMock
   }
 
   private seed(): void {
@@ -154,6 +172,9 @@ export class MerchantApi extends ApiClient {
     path: string,
     opts: { method?: HttpMethod; body?: unknown } = {},
   ): Promise<T> {
+    if (!this.useMock) {
+      return super.request<T>(path, opts)
+    }
     await delay(350)
     // Simulate occasional transient failure for realism
     if (Math.random() < 0.02) {

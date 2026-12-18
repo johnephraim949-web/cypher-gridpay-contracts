@@ -8,6 +8,9 @@ import React, {
 import { useNavigate } from 'react-router-dom';
 import PolicyDiffViewer from '../../components/refunds/PolicyDiffViewer';
 import PolicyVersionTimeline from '../../components/refunds/PolicyVersionTimeline';
+import ConfirmActionModal from '../../components/ui/ConfirmActionModal';
+import { useContract } from '../../hooks/useContract';
+import { useWallet } from '../../hooks/useWallet';
 
 /**
  * RefundPolicyStudio
@@ -67,34 +70,64 @@ export interface RefundPolicyClient {
 }
 
 // ---------------------------------------------------------------------------
-// Client hook (placeholder — replace with real contract client wiring)
+// Client hook (real contract client wiring via ContractProvider)
 // ---------------------------------------------------------------------------
 
 function useRefundPolicyClient(): RefundPolicyClient {
-  // In production this would be provided via context / DI.
-  return useMemo<RefundPolicyClient>(
-    () => ({
-      async getRefundPolicy() {
-        throw new Error('RefundPolicyClient not configured');
+  const { refundClient, contractIds, rpcServer } = useContract();
+  const { signTransaction } = useWallet();
+
+  return useMemo<RefundPolicyClient>(() => {
+    const requireClient = () => {
+      if (!refundClient || !contractIds?.refund) {
+        throw new Error(
+          'Refund contract client is not configured. Check VITE_REFUND_CONTRACT_ID and VITE_SOROBAN_RPC_URL.',
+        );
+      }
+      return refundClient;
+    };
+
+    const invoke = async <T,>(method: string, args: unknown[]): Promise<T> => {
+      const client = requireClient();
+      const fn = (client as unknown as Record<string, (...a: unknown[]) => Promise<T>>)[method];
+      if (typeof fn !== 'function') {
+        throw new Error(`Refund contract client does not expose "${method}".`);
+      }
+      return fn.apply(client, args);
+    };
+
+    return {
+      async getRefundPolicy(merchant: string) {
+        return invoke<RefundPolicy>('getRefundPolicy', [merchant]);
       },
       async getPlatformDefaultRefundPolicy() {
-        throw new Error('RefundPolicyClient not configured');
+        return invoke<RefundPolicy>('getPlatformDefaultRefundPolicy', []);
       },
       async listPolicyTemplates() {
-        throw new Error('RefundPolicyClient not configured');
+        return invoke<PolicyTemplate[]>('listPolicyTemplates', []);
       },
-      async setRefundPolicy() {
-        throw new Error('RefundPolicyClient not configured');
+      async setRefundPolicy(merchant: string, policy: RefundPolicy) {
+        const client = requireClient();
+        const fn = (client as unknown as Record<string, (...a: unknown[]) => Promise<{ txHash: string }>>)[
+          'setRefundPolicy'
+        ];
+        if (typeof fn !== 'function') {
+          throw new Error('Refund contract client does not expose "setRefundPolicy".');
+        }
+        if (!signTransaction) {
+          throw new Error('Wallet is not connected. Connect a wallet to sign policy changes.');
+        }
+        const result = await fn.call(client, merchant, policy, { signTransaction, rpcServer });
+        return result;
       },
-      async getRefundPolicyHistory() {
-        throw new Error('RefundPolicyClient not configured');
+      async getRefundPolicyHistory(merchant: string) {
+        return invoke<PolicyVersion[]>('getRefundPolicyHistory', [merchant]);
       },
-      async getRefundPolicyAtTime() {
-        throw new Error('RefundPolicyClient not configured');
+      async getRefundPolicyAtTime(merchant: string, timestamp: number) {
+        return invoke<RefundPolicy>('getRefundPolicyAtTime', [merchant, timestamp]);
       },
-    }),
-    [],
-  );
+    };
+  }, [refundClient, contractIds, rpcServer, signTransaction]);
 }
 
 // ---------------------------------------------------------------------------
@@ -218,6 +251,17 @@ export default function RefundPolicyStudio(): JSX.Element {
   // Track whether we've already warned to avoid duplicate prompts.
   const bypassGuardRef = useRef<boolean>(false);
 
+  // Pending navigation target awaiting confirmation via ConfirmActionModal.
+  const [pendingNavigation, setPendingNavigation] = useState<{
+    href: string;
+    anchor: HTMLAnchorElement;
+  } | null>(null);
+
+  // Pending reset confirmation via ConfirmActionModal.
+  const [resetConfirmOpen, setResetConfirmOpen] = useState<boolean>(false);
+  const resetTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const pendingAnchorRef = useRef<HTMLAnchorElement | null>(null);
+
   const validationErrors = useMemo(
     () => (draft ? validatePolicy(draft) : {}),
     [draft],
@@ -288,19 +332,16 @@ export default function RefundPolicyStudio(): JSX.Element {
     const handleClick = (event: MouseEvent) => {
       if (bypassGuardRef.current) return;
       const target = event.target as HTMLElement | null;
-      const anchor = target?.closest?.('a');
+      const anchor = target?.closest?.('a') as HTMLAnchorElement | null;
       if (!anchor) return;
       const href = anchor.getAttribute('href');
       if (!href || href.startsWith('#') || anchor.getAttribute('target') === '_blank') {
         return;
       }
-      const confirmed = window.confirm(
-        'You have unsaved refund policy changes. Leave without saving?',
-      );
-      if (!confirmed) {
-        event.preventDefault();
-        event.stopPropagation();
-      }
+      event.preventDefault();
+      event.stopPropagation();
+      pendingAnchorRef.current = anchor;
+      setPendingNavigation({ href, anchor });
     };
 
     document.addEventListener('click', handleClick, true);
@@ -308,6 +349,27 @@ export default function RefundPolicyStudio(): JSX.Element {
       document.removeEventListener('click', handleClick, true);
     };
   }, [isDirty]);
+
+  const handleConfirmNavigation = useCallback(() => {
+    const pending = pendingNavigation;
+    setPendingNavigation(null);
+    if (!pending) return;
+    bypassGuardRef.current = true;
+    try {
+      navigate(pending.href);
+    } finally {
+      bypassGuardRef.current = false;
+    }
+  }, [navigate, pendingNavigation]);
+
+  const handleCancelNavigation = useCallback(() => {
+    setPendingNavigation(null);
+    const anchor = pendingAnchorRef.current;
+    pendingAnchorRef.current = null;
+    if (anchor && typeof anchor.focus === 'function') {
+      anchor.focus();
+    }
+  }, []);
 
   // -------------------------------------------------------------------------
   // Draft editing
@@ -330,11 +392,28 @@ export default function RefundPolicyStudio(): JSX.Element {
   );
 
   const handleResetDraft = useCallback(() => {
+    setResetConfirmOpen(true);
+  }, []);
+
+  const handleConfirmResetDraft = useCallback(() => {
+    setResetConfirmOpen(false);
     setDraft(activePolicy);
     setPreviewTemplate(null);
     setSubmitError(null);
     setSubmitSuccess(null);
+    const trigger = resetTriggerRef.current;
+    if (trigger && typeof trigger.focus === 'function') {
+      trigger.focus();
+    }
   }, [activePolicy]);
+
+  const handleCancelResetDraft = useCallback(() => {
+    setResetConfirmOpen(false);
+    const trigger = resetTriggerRef.current;
+    if (trigger && typeof trigger.focus === 'function') {
+      trigger.focus();
+    }
+  }, []);
 
   const handleApplyTemplatePreview = useCallback((template: PolicyTemplate) => {
     setPreviewTemplate(template);
@@ -683,6 +762,7 @@ export default function RefundPolicyStudio(): JSX.Element {
               </button>
               <button
                 type="button"
+                ref={resetTriggerRef}
                 onClick={handleResetDraft}
                 disabled={submitting || !isDirty}
                 data-testid="reset-draft"
@@ -754,6 +834,29 @@ export default function RefundPolicyStudio(): JSX.Element {
           ) : null}
         </div>
       </section>
+
+      <ConfirmActionModal
+        open={pendingNavigation !== null}
+        title="Discard unsaved changes?"
+        description="You have unsaved refund policy changes. Leave without saving?"
+        confirmLabel="Leave without saving"
+        cancelLabel="Stay on page"
+        variant="destructive"
+        onConfirm={handleConfirmNavigation}
+        onCancel={handleCancelNavigation}
+      />
+
+      <ConfirmActionModal
+        open={resetConfirmOpen}
+        title="Reset draft policy?"
+        description="This will discard your unsaved changes and restore the active on-chain policy."
+        confirmLabel="Reset Draft"
+        cancelLabel="Cancel"
+        variant="destructive"
+        busy={submitting}
+        onConfirm={handleConfirmResetDraft}
+        onCancel={handleCancelResetDraft}
+      />
     </div>
   );
 }
