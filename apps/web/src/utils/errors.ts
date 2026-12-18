@@ -1,7 +1,68 @@
+import {
+  decodeGridPayError as decodeSdkGridPayError,
+  type GridPayErrorCategory,
+} from '@cypher-gridpay/contracts-sdk';
+
+export type ToastSeverity = 'info' | 'warning' | 'error';
+
 export interface DecodedGridPayError {
   code?: string;
   message: string;
   recovery?: string;
+  category?: GridPayErrorCategory | string;
+  severity: ToastSeverity;
+  ctaPath?: string;
+  ctaLabel?: string;
+}
+
+const FALLBACK_MESSAGE = 'The transaction could not be completed.';
+const FALLBACK_RECOVERY = 'Review the transaction details and try again.';
+
+interface UiPresentation {
+  severity: ToastSeverity;
+  ctaPath?: string;
+  ctaLabel?: string;
+}
+
+/**
+ * UI-only presentation metadata layered on top of the SDK's canonical error
+ * categories. No numeric contract error codes live here — those are owned by
+ * `@cypher-gridpay/contracts-sdk`.
+ */
+const PRESENTATION_BY_CATEGORY: Record<string, UiPresentation> = {
+  payment: {
+    severity: 'error',
+    ctaPath: '/payments',
+    ctaLabel: 'View payments',
+  },
+  escrow: {
+    severity: 'warning',
+    ctaPath: '/escrow',
+    ctaLabel: 'Open escrow',
+  },
+  refund: {
+    severity: 'warning',
+    ctaPath: '/refunds',
+    ctaLabel: 'Review refunds',
+  },
+  admin: {
+    severity: 'error',
+    ctaPath: '/admin',
+    ctaLabel: 'Open admin console',
+  },
+  host: {
+    severity: 'error',
+    ctaPath: '/support',
+    ctaLabel: 'Contact support',
+  },
+  unknown: {
+    severity: 'error',
+  },
+};
+
+function presentationFor(category?: string): UiPresentation {
+  if (!category) return PRESENTATION_BY_CATEGORY.unknown;
+  return PRESENTATION_BY_CATEGORY[category.toLowerCase()] ?? PRESENTATION_BY_CATEGORY.unknown;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -20,47 +81,70 @@ function pickString(source: Record<string, unknown>, keys: string[]): string | u
   return undefined;
 }
 
-function recoveryForCode(code?: string): string | undefined {
-  if (!code) return undefined;
-  const normalized = code.toLowerCase();
-  if (normalized.includes('unauthor')) {
-    return 'Connect the authorized account and try again.';
+/**
+ * Extracts a raw Soroban host error name (e.g. `BudgetExceeded`,
+ * `ArchivedEntry`) from a thrown value so it can be surfaced gracefully.
+ */
+function extractHostError(error: unknown): string | undefined {
+  const record = asRecord(error);
+  const nested = record ? asRecord(record.error ?? record.response) : null;
+  const source = nested ?? record ?? {};
+  const raw = pickString(source, ['hostError', 'hostErrorName', 'trap', 'name']);
+  if (raw) return raw;
+  if (error instanceof Error && error.name && error.name !== 'Error') {
+    return error.name;
   }
-  if (normalized.includes('expired') || normalized.includes('stale')) {
-    return 'Refresh the on-chain state before submitting again.';
-  }
-  if (normalized.includes('limit') || normalized.includes('cap')) {
-    return 'Reduce the amount or ask the merchant to raise the cap.';
-  }
-  if (normalized.includes('nonce') || normalized.includes('replay')) {
-    return 'Reload the page to obtain a fresh nonce.';
-  }
-  if (normalized.includes('insufficient')) {
-    return 'Fund the account and retry the transaction.';
-  }
-  return 'Review the transaction details and try again.';
+  return undefined;
 }
 
 /**
  * Converts a thrown SDK/RPC/contract error into the shape consumed by the
- * subscription UX components. This is intentionally local so the components
- * do not depend on a specific wallet adapter.
+ * subscription UX components. Contract error decoding is delegated to the
+ * canonical catalog in `@cypher-gridpay/contracts-sdk`; this module only adds
+ * UI presentation metadata (toast severity, CTA links).
  */
 export function decodeGridPayError(error: unknown): DecodedGridPayError {
+  let decoded: { code?: string; message?: string; recovery?: string; category?: string } | null = null;
+
+  try {
+    decoded = decodeSdkGridPayError(error) as typeof decoded;
+  } catch {
+    decoded = null;
+  }
+
   const record = asRecord(error);
   const nested = record ? asRecord(record.error ?? record.response) : null;
   const source = nested ?? record ?? {};
 
-  const code = pickString(source, ['code', 'errorCode', 'status']);
+  const code =
+    decoded?.code ?? pickString(source, ['code', 'errorCode', 'status']);
+  const category = decoded?.category;
+  const hostError = extractHostError(error);
+
   const message =
+    decoded?.message ??
     pickString(source, ['message', 'recoveryMessage', 'reason', 'error']) ??
     (error instanceof Error ? error.message : undefined) ??
-    'The transaction could not be completed.';
+    (hostError ? `Soroban host error: ${hostError}` : undefined) ??
+    FALLBACK_MESSAGE;
+
+  const recovery =
+    decoded?.recovery ??
+    pickString(source, ['recovery', 'recoveryHint', 'suggestion']) ??
+    (hostError
+      ? 'The network rejected the transaction. Refresh the on-chain state and try again.'
+      : FALLBACK_RECOVERY);
+
+  const presentation = presentationFor(category);
 
   return {
     code,
     message,
-    recovery: pickString(source, ['recovery', 'recoveryHint', 'suggestion']) ?? recoveryForCode(code),
+    recovery,
+    category,
+    severity: presentation.severity,
+    ctaPath: presentation.ctaPath,
+    ctaLabel: presentation.ctaLabel,
   };
 }
 

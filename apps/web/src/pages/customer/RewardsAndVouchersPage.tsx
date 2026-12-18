@@ -204,6 +204,108 @@ const RedeemModal: React.FC<RedeemModalProps> = ({
 };
 
 /* ------------------------------------------------------------------ */
+/* Raw contract response shapes & narrowing helpers                     */
+/* ------------------------------------------------------------------ */
+interface RawLoyaltyBucket {
+  id?: unknown;
+  bucket_id?: unknown;
+  merchant_id?: unknown;
+  merchantId?: unknown;
+  merchant_name?: unknown;
+  merchantName?: unknown;
+  points?: unknown;
+  expires_at?: unknown;
+  expiresAt?: unknown;
+}
+
+interface RawLoyaltyBalance {
+  tier?: unknown;
+  total_points?: unknown;
+  totalPoints?: unknown;
+  point_value?: unknown;
+  pointValue?: unknown;
+  currency_symbol?: unknown;
+  currencySymbol?: unknown;
+  redemption_eligible?: unknown;
+  redemptionEligible?: unknown;
+}
+
+interface RawRefundVoucher {
+  id?: unknown;
+  voucher_id?: unknown;
+  merchant_name?: unknown;
+  merchantName?: unknown;
+  original_value?: unknown;
+  originalValue?: unknown;
+  remaining_value?: unknown;
+  remainingValue?: unknown;
+  expires_at?: unknown;
+  expiresAt?: unknown;
+  transferable?: unknown;
+  split_redemption_allowed?: unknown;
+  splitRedemptionAllowed?: unknown;
+  status?: unknown;
+  swept?: unknown;
+}
+
+const LOYALTY_TIERS: readonly LoyaltyTier[] = [
+  "Bronze",
+  "Silver",
+  "Gold",
+  "Platinum",
+];
+
+const VOUCHER_STATUSES: readonly VoucherStatus[] = [
+  "Active",
+  "PartiallyRedeemed",
+  "Redeemed",
+  "Expired",
+];
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null;
+
+const toRecordArray = (value: unknown): Record<string, unknown>[] =>
+  Array.isArray(value) ? value.filter(isRecord) : [];
+
+const narrowLoyaltyTier = (value: unknown): LoyaltyTier =>
+  typeof value === "string" &&
+  (LOYALTY_TIERS as readonly string[]).includes(value)
+    ? (value as LoyaltyTier)
+    : "Bronze";
+
+const narrowVoucherStatus = (value: unknown): VoucherStatus =>
+  typeof value === "string" &&
+  (VOUCHER_STATUSES as readonly string[]).includes(value)
+    ? (value as VoucherStatus)
+    : "Active";
+
+const mapLoyaltyBucket = (b: RawLoyaltyBucket): LoyaltyBucket => ({
+  id: String(b.id ?? b.bucket_id ?? ""),
+  merchantId: String(b.merchant_id ?? b.merchantId ?? ""),
+  merchantName: String(b.merchant_name ?? b.merchantName ?? "Merchant"),
+  points: Number(b.points ?? 0),
+  expiresAt: Number(b.expires_at ?? b.expiresAt ?? 0),
+});
+
+const mapLoyaltyBuckets = (raw: unknown): LoyaltyBucket[] =>
+  toRecordArray(raw).map((b) => mapLoyaltyBucket(b as RawLoyaltyBucket));
+
+const mapRefundVoucher = (v: RawRefundVoucher): RefundVoucher => ({
+  id: String(v.id ?? v.voucher_id ?? ""),
+  merchantName: String(v.merchant_name ?? v.merchantName ?? "Merchant"),
+  originalValue: BigInt(v.original_value ?? v.originalValue ?? 0),
+  remainingValue: BigInt(v.remaining_value ?? v.remainingValue ?? 0),
+  expiresAt: Number(v.expires_at ?? v.expiresAt ?? 0),
+  transferable: Boolean(v.transferable ?? false),
+  splitRedemptionAllowed: Boolean(
+    v.split_redemption_allowed ?? v.splitRedemptionAllowed ?? false
+  ),
+  status: narrowVoucherStatus(v.status),
+  swept: Boolean(v.swept ?? false),
+});
+
+/* ------------------------------------------------------------------ */
 /* Voucher section tab filters                                          */
 /* ------------------------------------------------------------------ */
 type VoucherTab = "active" | "expired";
@@ -244,25 +346,29 @@ const RewardsAndVouchersPage: React.FC = () => {
     try {
       // get_loyalty_balance returns null when the customer has no history
       const raw = await contract.get_loyalty_balance(address);
-      const bucketRaw: unknown[] = (await contract.get_loyalty_buckets(address)) ?? [];
+      const bucketRaw: unknown = await contract.get_loyalty_buckets(address);
 
-      const buckets: LoyaltyBucket[] = bucketRaw.map((b: any) => ({
-        id: String(b.id ?? b.bucket_id ?? ""),
-        merchantId: String(b.merchant_id ?? b.merchantId ?? ""),
-        merchantName: String(b.merchant_name ?? b.merchantName ?? "Merchant"),
-        points: Number(b.points ?? 0),
-        expiresAt: Number(b.expires_at ?? b.expiresAt ?? 0),
-      }));
+      const buckets: LoyaltyBucket[] = mapLoyaltyBuckets(bucketRaw);
 
-      const tier: LoyaltyTier = (raw?.tier ?? "Bronze") as LoyaltyTier;
+      const balance: RawLoyaltyBalance | null = isRecord(raw)
+        ? (raw as RawLoyaltyBalance)
+        : null;
+      const tier: LoyaltyTier = narrowLoyaltyTier(balance?.tier);
 
       setLoyaltySummary({
-        totalPoints: raw !== null && raw !== undefined ? Number(raw.total_points ?? raw.totalPoints ?? 0) : null,
+        totalPoints:
+          balance !== null
+            ? Number(balance.total_points ?? balance.totalPoints ?? 0)
+            : null,
         tier,
         tierMultiplier: TIER_MULTIPLIERS[tier] ?? 1.0,
-        pointValue: Number(raw?.point_value ?? raw?.pointValue ?? 0.01),
-        currencySymbol: String(raw?.currency_symbol ?? raw?.currencySymbol ?? "USDC"),
-        redemptionEligible: Boolean(raw?.redemption_eligible ?? raw?.redemptionEligible ?? false),
+        pointValue: Number(balance?.point_value ?? balance?.pointValue ?? 0.01),
+        currencySymbol: String(
+          balance?.currency_symbol ?? balance?.currencySymbol ?? "USDC"
+        ),
+        redemptionEligible: Boolean(
+          balance?.redemption_eligible ?? balance?.redemptionEligible ?? false
+        ),
         buckets,
       });
     } catch (e: unknown) {
@@ -279,20 +385,10 @@ const RewardsAndVouchersPage: React.FC = () => {
     setVouchersLoading(true);
     setVouchersError(null);
     try {
-      const raw: unknown[] = (await contract.get_refund_vouchers(address)) ?? [];
-      const mapped: RefundVoucher[] = raw.map((v: any) => ({
-        id: String(v.id ?? v.voucher_id ?? ""),
-        merchantName: String(v.merchant_name ?? v.merchantName ?? "Merchant"),
-        originalValue: BigInt(v.original_value ?? v.originalValue ?? 0),
-        remainingValue: BigInt(v.remaining_value ?? v.remainingValue ?? 0),
-        expiresAt: Number(v.expires_at ?? v.expiresAt ?? 0),
-        transferable: Boolean(v.transferable ?? false),
-        splitRedemptionAllowed: Boolean(
-          v.split_redemption_allowed ?? v.splitRedemptionAllowed ?? false
-        ),
-        status: (v.status ?? "Active") as VoucherStatus,
-        swept: Boolean(v.swept ?? false),
-      }));
+      const raw: unknown = await contract.get_refund_vouchers(address);
+      const mapped: RefundVoucher[] = toRecordArray(raw).map((v) =>
+        mapRefundVoucher(v as RawRefundVoucher)
+      );
       setVouchers(mapped);
     } catch (e: unknown) {
       setVouchersError(
@@ -315,42 +411,38 @@ const RewardsAndVouchersPage: React.FC = () => {
     if (!contract || !address) return;
     // Sync ledger timestamp before submission to prevent over-redemption
     const freshLoyalty = await contract.get_loyalty_balance(address);
-    const freshBuckets: unknown[] =
-      (await contract.get_loyalty_buckets(address)) ?? [];
-    const freshMapped: LoyaltyBucket[] = (freshBuckets as any[]).map((b: any) => ({
-      id: String(b.id ?? b.bucket_id ?? ""),
-      merchantId: String(b.merchant_id ?? b.merchantId ?? ""),
-      merchantName: String(b.merchant_name ?? b.merchantName ?? "Merchant"),
-      points: Number(b.points ?? 0),
-      expiresAt: Number(b.expires_at ?? b.expiresAt ?? 0),
-    }));
+    const freshBuckets: unknown = await contract.get_loyalty_buckets(address);
+    const freshMapped: LoyaltyBucket[] = mapLoyaltyBuckets(freshBuckets);
     const freshAvailable = nonExpiredPoints(freshMapped, nsec);
     const guardResult = validateRedemptionAmount(points, freshAvailable);
     if (!guardResult.ok) throw new Error(guardResult.message);
 
     await contract.redeem_points(address, points);
     // Refresh after success
-    const tier: LoyaltyTier = (freshLoyalty?.tier ?? "Bronze") as LoyaltyTier;
+    const freshBalance: RawLoyaltyBalance | null = isRecord(freshLoyalty)
+      ? (freshLoyalty as RawLoyaltyBalance)
+      : null;
+    const tier: LoyaltyTier = narrowLoyaltyTier(freshBalance?.tier);
     setLoyaltySummary({
       totalPoints:
-        freshLoyalty !== null
+        freshBalance !== null
           ? Number(
-              freshLoyalty.total_points ?? freshLoyalty.totalPoints ?? 0
+              freshBalance.total_points ?? freshBalance.totalPoints ?? 0
             )
           : null,
       tier,
       tierMultiplier: TIER_MULTIPLIERS[tier] ?? 1.0,
       pointValue: Number(
-        freshLoyalty?.point_value ?? freshLoyalty?.pointValue ?? 0.01
+        freshBalance?.point_value ?? freshBalance?.pointValue ?? 0.01
       ),
       currencySymbol: String(
-        freshLoyalty?.currency_symbol ??
-          freshLoyalty?.currencySymbol ??
+        freshBalance?.currency_symbol ??
+          freshBalance?.currencySymbol ??
           "USDC"
       ),
       redemptionEligible: Boolean(
-        freshLoyalty?.redemption_eligible ??
-          freshLoyalty?.redemptionEligible ??
+        freshBalance?.redemption_eligible ??
+          freshBalance?.redemptionEligible ??
           false
       ),
       buckets: freshMapped,

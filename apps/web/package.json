@@ -9,13 +9,15 @@
     "preview": "vite preview",
     "test": "vitest run",
     "test:watch": "vitest",
-    "lint": "eslint ."
+    "lint": "eslint .",
+    "typecheck": "tsc --noEmit",
+    "size": "size-limit"
   },
   "dependencies": {
     "@cypher-gridpay/ui": "file:../../packages/ui",
     "@soroban/design-tokens": "workspace:*",
     "@soroban/shared": "workspace:*",
-    "@stellar/stellar-sdk": "^13.3.0",
+    "@stellar/stellar-sdk": "^17.4.0",
     "@tanstack/react-query": "^5.51.1",
     "clsx": "^2.1.1",
     "react": "^18.3.1",
@@ -24,6 +26,7 @@
     "zustand": "^4.5.4"
   },
   "devDependencies": {
+    "@size-limit/file": "^11.1.6",
     "@testing-library/jest-dom": "^6.4.6",
     "@testing-library/react": "^16.0.0",
     "@testing-library/user-event": "^14.5.2",
@@ -32,6 +35,7 @@
     "@vitejs/plugin-react": "^4.3.1",
     "axe-core": "^4.10.0",
     "jsdom": "^24.1.0",
+    "size-limit": "^11.1.6",
     "typescript": "^5.5.3",
     "vite": "^5.3.3",
     "vitest": "^2.0.3"

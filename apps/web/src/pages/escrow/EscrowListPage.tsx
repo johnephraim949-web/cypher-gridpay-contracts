@@ -54,6 +54,32 @@ export interface EscrowSummary {
 type RoleFilter = 'all' | 'customer' | 'merchant';
 type KindFilter = 'all' | EscrowKind;
 
+const ROLE_FILTERS: readonly RoleFilter[] = ['all', 'customer', 'merchant'];
+const KIND_FILTERS: readonly KindFilter[] = [
+  'all',
+  'standard',
+  'multi-party',
+  'multi-token',
+  'vesting',
+];
+
+function isRoleFilter(value: string): value is RoleFilter {
+  return (ROLE_FILTERS as readonly string[]).includes(value);
+}
+
+function isKindFilter(value: string): value is KindFilter {
+  return (KIND_FILTERS as readonly string[]).includes(value);
+}
+
+function getErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof Error && err.message) return err.message;
+  if (typeof err === 'object' && err !== null && 'message' in err) {
+    const message = (err as { message?: unknown }).message;
+    if (typeof message === 'string' && message) return message;
+  }
+  return fallback;
+}
+
 /* ------------------------------------------------------------------ */
 /* Helpers                                                            */
 /* ------------------------------------------------------------------ */
@@ -201,8 +227,8 @@ const EscrowListPage: React.FC = () => {
 
       summaries.sort((a, b) => b.createdAt - a.createdAt);
       setEscrows(summaries);
-    } catch (err: any) {
-      setError(err?.message ?? 'Failed to load escrows');
+    } catch (err: unknown) {
+      setError(getErrorMessage(err, 'Failed to load escrows'));
     } finally {
       setLoading(false);
     }
@@ -226,8 +252,8 @@ const EscrowListPage: React.FC = () => {
         await tx.wait?.();
         setNotice(`Beneficiary transfer accepted for escrow #${escrow.id}`);
         await loadEscrows();
-      } catch (err: any) {
-        setError(err?.message ?? 'Failed to accept beneficiary transfer');
+      } catch (err: unknown) {
+        setError(getErrorMessage(err, 'Failed to accept beneficiary transfer'));
       } finally {
         setActionPending(null);
       }
@@ -247,8 +273,8 @@ const EscrowListPage: React.FC = () => {
         await tx.wait?.();
         setNotice(`Beneficiary transfer proposed for escrow #${escrow.id}`);
         await loadEscrows();
-      } catch (err: any) {
-        setError(err?.message ?? 'Failed to propose beneficiary transfer');
+      } catch (err: unknown) {
+        setError(getErrorMessage(err, 'Failed to propose beneficiary transfer'));
       } finally {
         setActionPending(null);
       }
@@ -346,7 +372,10 @@ const EscrowListPage: React.FC = () => {
           <select
             id="role-filter"
             value={roleFilter}
-            onChange={(e) => setRoleFilter(e.target.value as RoleFilter)}
+            onChange={(e) => {
+              const value = e.target.value;
+              if (isRoleFilter(value)) setRoleFilter(value);
+            }}
             className="rounded-md border border-slate-300 bg-white px-2 py-1.5 text-sm"
           >
             <option value="all">All</option>
@@ -361,7 +390,10 @@ const EscrowListPage: React.FC = () => {
           <select
             id="kind-filter"
             value={kindFilter}
-            onChange={(e) => setKindFilter(e.target.value as KindFilter)}
+            onChange={(e) => {
+              const value = e.target.value;
+              if (isKindFilter(value)) setKindFilter(value);
+            }}
             className="rounded-md border border-slate-300 bg-white px-2 py-1.5 text-sm"
           >
             <option value="all">All</option>
@@ -622,23 +654,36 @@ async function buildEscrowSummary(
   if (isMultiParty) {
     try {
       const mp = await contract.get_multi_party_escrow(id);
-      const rawParticipants = mp?.participants ?? details.participants ?? [];
+      const rawParticipants: unknown[] = Array.isArray(mp?.participants)
+        ? mp.participants
+        : Array.isArray(details.participants)
+          ? details.participants
+          : [];
       participants = await Promise.all(
-        (rawParticipants as any[]).map(async (p: any) => {
-          const addr: string = typeof p === 'string' ? p : p.address ?? p.account ?? '';
+        rawParticipants.map(async (p: unknown) => {
+          const record =
+            typeof p === 'object' && p !== null ? (p as Record<string, unknown>) : null;
+          const addr: string =
+            typeof p === 'string'
+              ? p
+              : typeof record?.address === 'string'
+                ? record.address
+                : typeof record?.account === 'string'
+                  ? record.account
+                  : '';
           let weight = 0;
           try {
             const w = await contract.get_approval_weight(id, addr);
             weight = Number(w ?? 0);
           } catch {
-            weight = Number(p?.weight ?? 0);
+            weight = Number(record?.weight ?? 0);
           }
           let accepted = false;
           try {
             const status = await contract.get_initiation_status(id, addr);
             accepted = status === true || status === 1 || status === 'accepted';
           } catch {
-            accepted = Boolean(p?.accepted);
+            accepted = Boolean(record?.accepted);
           }
           return { address: addr, weight, accepted };
         }),
@@ -651,11 +696,24 @@ async function buildEscrowSummary(
   // Observers
   let observers: EscrowObserver[] = [];
   try {
-    const rawObservers = await contract.get_observers(id);
-    observers = (rawObservers as any[]).map((o: any) => ({
-      address: typeof o === 'string' ? o : o.address ?? o.account ?? '',
-      addedAt: typeof o === 'object' ? o.added_at ?? o.addedAt : undefined,
-    }));
+    const rawObservers: unknown = await contract.get_observers(id);
+    const observerList: unknown[] = Array.isArray(rawObservers) ? rawObservers : [];
+    observers = observerList.map((o: unknown) => {
+      const record =
+        typeof o === 'object' && o !== null ? (o as Record<string, unknown>) : null;
+      const addedAtRaw = record?.added_at ?? record?.addedAt;
+      return {
+        address:
+          typeof o === 'string'
+            ? o
+            : typeof record?.address === 'string'
+              ? record.address
+              : typeof record?.account === 'string'
+                ? record.account
+                : '',
+        addedAt: typeof addedAtRaw === 'number' ? addedAtRaw : undefined,
+      };
+    });
   } catch {
     observers = [];
   }
