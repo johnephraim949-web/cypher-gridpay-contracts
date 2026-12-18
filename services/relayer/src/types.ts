@@ -1,4 +1,5 @@
 import type { FeeBumpTransaction, Transaction } from "@stellar/stellar-sdk";
+import type { AuthConfig } from "./auth.js";
 
 export type QuotaScope = "customer" | "merchant";
 
@@ -144,4 +145,14 @@ export interface RelayerConfig {
   alertWebhookUrl?: string;
   maxBodyBytes: number;
   maxXdrChars: number;
+  otel: {
+    enabled: boolean;
+    endpoint?: string;
+    serviceName: string;
+    tracesSampler: string;
+  };
+  auth: AuthConfig;
+  corsOrigins: string[];
+  requestTimeoutMs: number;
+  headersTimeoutMs: number;
 }

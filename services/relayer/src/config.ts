@@ -1,4 +1,5 @@
 import { Contract, StrKey } from "@stellar/stellar-sdk";
+import { SPONSOR_SCOPE, type ApiKeyCredential, type AuthConfig } from "./auth.js";
 import { BadRequestError } from "./errors.js";
 import type { RelayerConfig, SponsorRequest } from "./types.js";
 
@@ -83,6 +84,56 @@ function readUrl(env: NodeJS.ProcessEnv, key: string): string {
   return raw;
 }
 
+function parseApiKeys(env: NodeJS.ProcessEnv): ApiKeyCredential[] {
+  const raw = env.RELAYER_API_KEYS?.trim();
+  if (raw === undefined || raw === "") return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error("RELAYER_API_KEYS must be a JSON array");
+  }
+  if (!Array.isArray(parsed)) throw new Error("RELAYER_API_KEYS must be a JSON array");
+  return parsed.map((entry, index) => {
+    if (entry === null || typeof entry !== "object" || Array.isArray(entry)) {
+      throw new Error(`RELAYER_API_KEYS[${index}] must be an object`);
+    }
+    const record = entry as Record<string, unknown>;
+    const merchantId = record.merchantId;
+    const keyHash = record.keyHash ?? record.apiKeyHash;
+    if (typeof merchantId !== "string" || merchantId.trim() === "") {
+      throw new Error(`RELAYER_API_KEYS[${index}].merchantId must be a non-empty string`);
+    }
+    if (typeof keyHash !== "string" || !/^[0-9a-fA-F]{64}$/.test(keyHash.trim())) {
+      throw new Error(
+        `RELAYER_API_KEYS[${index}].keyHash must be the SHA-256 hex digest of the API key`,
+      );
+    }
+    const rawScopes = record.scopes;
+    const scopes = Array.isArray(rawScopes)
+      ? rawScopes.filter((scope): scope is string => typeof scope === "string")
+      : typeof rawScopes === "string"
+        ? rawScopes.split(/[\s,]+/).filter((scope) => scope.length > 0)
+        : [SPONSOR_SCOPE];
+    return { merchantId: merchantId.trim(), keyHash: keyHash.trim().toLowerCase(), scopes };
+  });
+}
+
+function loadAuthConfig(env: NodeJS.ProcessEnv): AuthConfig {
+  const auth: AuthConfig = {
+    apiKeys: parseApiKeys(env),
+    jwtSecret: env.RELAYER_JWT_HS256_SECRET?.trim() || undefined,
+    allowUnauthenticated: readBool(env, "RELAYER_ALLOW_UNAUTHENTICATED", false),
+  };
+  if (!auth.allowUnauthenticated && auth.apiKeys.length === 0 && auth.jwtSecret === undefined) {
+    throw new Error(
+      "RELAYER_API_KEYS or RELAYER_JWT_HS256_SECRET is required so POST /v1/relayer/sponsor " +
+        "is authenticated (set RELAYER_ALLOW_UNAUTHENTICATED=true only for local development)",
+    );
+  }
+  return auth;
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): RelayerConfig {
   const contractValues = csv(env.RELAYER_CONTRACT_IDS);
   if (contractValues.length === 0) {
@@ -159,7 +210,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RelayerConfig 
     acquireTimeoutMs: readInt(env, "RELAYER_ACQUIRE_TIMEOUT_MS", 10_000, 100),
     accountingLogPath: env.RELAYER_ACCOUNTING_LOG?.trim() || "sponsorships.jsonl",
     alertWebhookUrl: env.RELAYER_ALERT_WEBHOOK_URL?.trim() || undefined,
-    maxBodyBytes: readInt(env, "RELAYER_MAX_BODY_BYTES", 1_048_576, 1024),
+    maxBodyBytes: readInt(env, "RELAYER_MAX_BODY_BYTES", 65_536, 1024),
+    auth: loadAuthConfig(env),
+    corsOrigins: csv(env.RELAYER_CORS_ORIGINS),
+    requestTimeoutMs: readInt(env, "RELAYER_REQUEST_TIMEOUT_MS", 30_000, 1_000),
+    headersTimeoutMs: readInt(env, "RELAYER_HEADERS_TIMEOUT_MS", 10_000, 1_000),
     maxXdrChars: readInt(env, "RELAYER_MAX_XDR_CHARS", 262_144, 1024),
     otel: {
       enabled: readBool(env, "OTEL_ENABLED", false),

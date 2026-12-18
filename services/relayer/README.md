@@ -82,7 +82,13 @@ Private keys never enter the service. `RemoteKmsSigner` sends the fee-bump trans
 | `RELAYER_ACQUIRE_TIMEOUT_MS` | no | `10000` | Channel lease wait timeout |
 | `RELAYER_ACCOUNTING_LOG` | no | `sponsorships.jsonl` | JSONL accounting log path |
 | `RELAYER_ALERT_WEBHOOK_URL` | no | stdout | SRE alert webhook |
-| `RELAYER_MAX_BODY_BYTES` | no | `1048576` | HTTP body limit |
+| `RELAYER_API_KEYS` | one of auth | — | JSON array of `{ "merchantId", "keyHash", "scopes" }`; `keyHash` is the SHA-256 hex digest of the merchant API key sent as `x-api-key` |
+| `RELAYER_JWT_HS256_SECRET` | one of auth | — | HS256 secret for Bearer JWTs carrying the `relayer:sponsor` scope and a merchant `sub`/`merchantId` |
+| `RELAYER_ALLOW_UNAUTHENTICATED` | no | `false` | Local-dev only opt-out from sponsor authentication |
+| `RELAYER_CORS_ORIGINS` | no | — | Comma-separated CORS origin allowlist |
+| `RELAYER_REQUEST_TIMEOUT_MS` | no | `30000` | HTTP request timeout |
+| `RELAYER_HEADERS_TIMEOUT_MS` | no | `10000` | HTTP headers timeout |
+| `RELAYER_MAX_BODY_BYTES` | no | `65536` | HTTP body limit |
 | `RELAYER_MAX_XDR_CHARS` | no | `262144` | Inner XDR length limit |
 
 ## Run and verify

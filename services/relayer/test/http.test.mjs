@@ -5,7 +5,7 @@ import { PolicyViolationError } from "../dist/errors.js";
 import { silentLogger } from "./helpers.mjs";
 
 async function withServer(t, relayer, maxBodyBytes = 1024) {
-  const server = createServer({ relayer, logger: silentLogger(), maxBodyBytes });
+  const server = createServer({ relayer, logger: silentLogger(), maxBodyBytes, allowUnauthenticated: true });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   t.after(() => new Promise((resolve) => server.close(resolve)));
   return `http://127.0.0.1:${server.address().port}`;

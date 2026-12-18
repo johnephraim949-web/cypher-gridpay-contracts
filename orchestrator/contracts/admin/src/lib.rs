@@ -38,6 +38,40 @@ pub enum Error {
     ParameterCooldownActive = 19,
     DependencyStillPaused = 20,
     DuplicateApproval = 21,
+    RotationToCurrentAddress = 22,
+    RotationTargetNotReady = 23,
+    PeerSyncFailed = 24,
+    InvalidTreasuryAllocation = 25,
+    TreasuryAllocationNotSet = 26,
+    FeeHarvestFailed = 27,
+    FeeHarvestNotReceived = 28,
+    InvalidUpgradeTarget = 29,
+    EmergencyPauserAlreadyRegistered = 30,
+    EmergencyPauserLimitReached = 31,
+    EmergencyPauserNotFound = 32,
+    LastEmergencyPauser = 33,
+}
+
+/// Maximum number of simultaneously registered emergency pausers
+/// (primary on-call, backup guardian, automated sentinel, ...).
+pub const MAX_EMERGENCY_PAUSERS: u32 = 5;
+
+/// Emitted when an emergency pauser is added to the registry.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EmergencyPauserAdded {
+    pub actor: Address,
+    pub pauser: Address,
+    pub ledger_timestamp: u64,
+}
+
+/// Emitted when an emergency pauser is removed from the registry.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EmergencyPauserRemoved {
+    pub actor: Address,
+    pub pauser: Address,
+    pub ledger_timestamp: u64,
 }
 
 /// Identifies which downstream contract address is being rotated.
@@ -139,6 +173,10 @@ pub enum DataKey {
     ProtocolParameters,
     ParameterLastUpdated(ProtocolParameter),
     TargetPauseState(ContractTarget),
+    EmergencyPausers,
+    DeprecatedContracts(ContractTarget),
+    TreasuryAllocation,
+    TreasuryRecipients,
 }
 
 /// How long an upgrade proposal stays executable once its timelock has
@@ -354,6 +392,10 @@ impl AdminContract {
 
         env.storage().instance().set(&DataKey::Admin, &admin);
         env.storage().instance().set(&DataKey::Pauser, &pauser);
+        env.storage().instance().set(
+            &DataKey::EmergencyPausers,
+            &Vec::from_array(&env, [pauser.clone()]),
+        );
         env.storage()
             .instance()
             .set(&DataKey::PaymentContract, &payment_contract);
@@ -1141,18 +1183,17 @@ impl AdminContract {
             .instance()
             .get(&DataKey::Admin)
             .ok_or(Error::NotInitialized)?;
-        let stored_pauser: Address = env
-            .storage()
-            .instance()
-            .get(&DataKey::Pauser)
-            .ok_or(Error::NotInitialized)?;
+        let pausers = Self::emergency_pausers(env);
+        if pausers.is_empty() {
+            return Err(Error::NotInitialized);
+        }
 
         let mut unique: Vec<Address> = Vec::new(env);
         for admin in admins.iter() {
             if unique.contains(&admin) {
                 return Err(Error::DuplicateApproval);
             }
-            if admin != stored_admin && admin != stored_pauser {
+            if admin != stored_admin && !pausers.contains(&admin) {
                 return Err(Error::Unauthorized);
             }
             unique.push_back(admin.clone());
@@ -1194,14 +1235,42 @@ impl AdminContract {
         Ok(())
     }
 
-    /// Verifies the caller is the stored pauser.
-    fn require_pauser(env: &Env, pauser: &Address) -> Result<(), Error> {
-        let stored_pauser: Address = env
+    /// The registered emergency pausers. Contracts initialized before the
+    /// multi-pauser registry fall back to the legacy single `Pauser` entry,
+    /// so no migration is required for the primary pauser to keep working.
+    fn emergency_pausers(env: &Env) -> Vec<Address> {
+        if let Some(pausers) = env
             .storage()
             .instance()
-            .get(&DataKey::Pauser)
-            .ok_or(Error::NotInitialized)?;
-        if *pauser != stored_pauser {
+            .get::<_, Vec<Address>>(&DataKey::EmergencyPausers)
+        {
+            return pausers;
+        }
+        match env.storage().instance().get::<_, Address>(&DataKey::Pauser) {
+            Some(pauser) => Vec::from_array(env, [pauser]),
+            None => Vec::new(env),
+        }
+    }
+
+    fn store_emergency_pausers(env: &Env, pausers: &Vec<Address>) {
+        env.storage()
+            .instance()
+            .set(&DataKey::EmergencyPausers, pausers);
+        // Keep the legacy primary-pauser entry pointing at the first
+        // registered pauser for readers that predate the registry.
+        if let Some(primary) = pausers.get(0) {
+            env.storage().instance().set(&DataKey::Pauser, &primary);
+        }
+    }
+
+    /// Verifies the caller is a registered emergency pauser (1-of-K: any
+    /// single registered pauser may pause immediately).
+    fn require_pauser(env: &Env, pauser: &Address) -> Result<(), Error> {
+        let pausers = Self::emergency_pausers(env);
+        if pausers.is_empty() {
+            return Err(Error::NotInitialized);
+        }
+        if !pausers.contains(pauser) {
             return Err(Error::Unauthorized);
         }
         Ok(())
@@ -1373,37 +1442,131 @@ impl AdminContract {
     }
 
     /// Sets or updates the emergency pauser address.
-    /// Only the admin can change the pauser role.
     ///
-    /// # Parameters
-    /// - `admin`: the admin address that must be authorized.
-    /// - `pauser`: the new emergency pauser address.
+    /// Backward-compatible single-pauser rotation: replaces the whole
+    /// registry with `pauser` as the sole registered pauser. Use
+    /// [`add_emergency_pauser`](Self::add_emergency_pauser) /
+    /// [`remove_emergency_pauser`](Self::remove_emergency_pauser) to manage
+    /// a multi-pauser registry instead. Only the admin can change the role.
     ///
     /// # Errors
-    /// Returns `Error::NotInitialized` if the admin contract has not been initialized,
-    /// and `Error::Unauthorized` if the provided admin address does not match the
-    /// stored admin.
+    /// Returns `Error::NotInitialized` if the admin contract has not been
+    /// initialized, and `Error::Unauthorized` if `admin` is not the stored
+    /// admin.
     pub fn set_emergency_pauser(env: Env, admin: Address, pauser: Address) -> Result<(), Error> {
         admin.require_auth();
+        Self::require_admin(&env, &admin)?;
 
-        let stored_admin: Address = env
-            .storage()
-            .instance()
-            .get(&DataKey::Admin)
-            .ok_or(Error::NotInitialized)?;
-        if admin != stored_admin {
-            return Err(Error::Unauthorized);
+        let previous = Self::emergency_pausers(&env);
+        Self::store_emergency_pausers(&env, &Vec::from_array(&env, [pauser.clone()]));
+
+        let ledger_timestamp = env.ledger().timestamp();
+        for old_pauser in previous.iter() {
+            if old_pauser != pauser {
+                (EmergencyPauserRemoved {
+                    actor: admin.clone(),
+                    pauser: old_pauser,
+                    ledger_timestamp,
+                })
+                .publish(&env);
+            }
         }
-
-        env.storage().instance().set(&DataKey::Pauser, &pauser);
-
-        // Emit audit event
+        if !previous.contains(&pauser) {
+            (EmergencyPauserAdded {
+                actor: admin.clone(),
+                pauser: pauser.clone(),
+                ledger_timestamp,
+            })
+            .publish(&env);
+        }
         env.events().publish(
             (Symbol::new(&env, "set_emergency_pauser"), admin),
             pauser,
         );
-
         Ok(())
+    }
+
+    /// Adds `pauser` to the bounded emergency-pauser registry
+    /// (`MAX_EMERGENCY_PAUSERS`). Any registered pauser can trigger
+    /// `emergency_pause_all` / `emergency_pause_target` (1-of-K); unpausing
+    /// still requires the multi-signer quorum. Only the admin can add.
+    ///
+    /// # Errors
+    /// `Error::Unauthorized` for a non-admin caller,
+    /// `Error::EmergencyPauserAlreadyRegistered` for a duplicate, and
+    /// `Error::EmergencyPauserLimitReached` when the registry is full.
+    pub fn add_emergency_pauser(env: Env, admin: Address, pauser: Address) -> Result<(), Error> {
+        admin.require_auth();
+        Self::require_admin(&env, &admin)?;
+
+        let mut pausers = Self::emergency_pausers(&env);
+        if pausers.contains(&pauser) {
+            return Err(Error::EmergencyPauserAlreadyRegistered);
+        }
+        if pausers.len() >= MAX_EMERGENCY_PAUSERS {
+            return Err(Error::EmergencyPauserLimitReached);
+        }
+        pausers.push_back(pauser.clone());
+        Self::store_emergency_pausers(&env, &pausers);
+
+        (EmergencyPauserAdded {
+            actor: admin,
+            pauser,
+            ledger_timestamp: env.ledger().timestamp(),
+        })
+        .publish(&env);
+        Ok(())
+    }
+
+    /// Removes `pauser` from the emergency-pauser registry, effective
+    /// immediately. The last remaining pauser cannot be removed, so the
+    /// platform can never be left without an emergency pauser. Only the
+    /// admin can remove.
+    ///
+    /// # Errors
+    /// `Error::Unauthorized` for a non-admin caller,
+    /// `Error::EmergencyPauserNotFound` when `pauser` is not registered,
+    /// and `Error::LastEmergencyPauser` when it is the sole pauser.
+    pub fn remove_emergency_pauser(
+        env: Env,
+        admin: Address,
+        pauser: Address,
+    ) -> Result<(), Error> {
+        admin.require_auth();
+        Self::require_admin(&env, &admin)?;
+
+        let pausers = Self::emergency_pausers(&env);
+        let index = pausers
+            .first_index_of(&pauser)
+            .ok_or(Error::EmergencyPauserNotFound)?;
+        if pausers.len() <= 1 {
+            return Err(Error::LastEmergencyPauser);
+        }
+        let mut remaining = Vec::new(&env);
+        for (position, registered) in pausers.iter().enumerate() {
+            if position as u32 != index {
+                remaining.push_back(registered);
+            }
+        }
+        Self::store_emergency_pausers(&env, &remaining);
+
+        (EmergencyPauserRemoved {
+            actor: admin,
+            pauser,
+            ledger_timestamp: env.ledger().timestamp(),
+        })
+        .publish(&env);
+        Ok(())
+    }
+
+    /// Returns every registered emergency pauser, primary first.
+    pub fn list_emergency_pausers(env: Env) -> Vec<Address> {
+        Self::emergency_pausers(&env)
+    }
+
+    /// Returns whether `pauser` is currently registered.
+    pub fn is_emergency_pauser(env: Env, pauser: Address) -> bool {
+        Self::emergency_pausers(&env).contains(&pauser)
     }
 
     /// Configures the upgrade timelock period and required number of approvals.

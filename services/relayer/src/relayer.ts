@@ -1,4 +1,5 @@
 import { FeeBumpTransaction, Transaction, TransactionBuilder } from "@stellar/stellar-sdk";
+import { ForbiddenError, type AuthContext } from "./auth.js";
 import { parseSponsorRequest } from "./config.js";
 import { ChannelPool } from "./channelPool.js";
 import {
@@ -83,8 +84,17 @@ export class RelayerService {
     }
   }
 
-  async sponsor(payload: unknown): Promise<SponsorResult> {
+  async sponsor(payload: unknown, auth?: AuthContext): Promise<SponsorResult> {
     const request = parseSponsorRequest(payload, this.deps.config.maxXdrChars);
+    if (auth !== undefined) {
+      // Quota is bound to the authenticated merchant identity, never to an
+      // untrusted body field: a mismatched merchantId is rejected outright
+      // and an omitted one is filled from the credentials.
+      if (request.merchantId !== undefined && request.merchantId !== auth.merchantId) {
+        throw new ForbiddenError("merchantId does not match the authenticated merchant");
+      }
+      request.merchantId = auth.merchantId;
+    }
     const decision = await this.deps.policy.evaluate(request);
     const lease = await this.deps.pool.acquire();
     let quotasCommitted = false;

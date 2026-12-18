@@ -795,3 +795,93 @@ fn test_unpause_all_clears_cascade_metadata() {
         .all(|state| !state.paused && state.cascaded_from.is_none()));
     assert_eq!(all_paused(&s), [false, false, false]);
 }
+
+#[test]
+fn test_multi_pauser_registry_add_list_remove() {
+    let s = setup();
+    let c = s.client();
+    let backup = Address::generate(&s.env);
+    let sentinel = Address::generate(&s.env);
+
+    assert_eq!(c.list_emergency_pausers(), Vec::from_array(&s.env, [s.pauser.clone()]));
+    assert!(c.is_emergency_pauser(&s.pauser));
+    assert!(!c.is_emergency_pauser(&backup));
+
+    c.add_emergency_pauser(&s.admin, &backup);
+    c.add_emergency_pauser(&s.admin, &sentinel);
+    assert_eq!(
+        c.list_emergency_pausers(),
+        Vec::from_array(&s.env, [s.pauser.clone(), backup.clone(), sentinel.clone()])
+    );
+
+    // Duplicates and non-admin callers are rejected.
+    assert_eq!(
+        c.try_add_emergency_pauser(&s.admin, &backup),
+        Err(Ok(Error::EmergencyPauserAlreadyRegistered))
+    );
+    assert_eq!(
+        c.try_add_emergency_pauser(&backup, &Address::generate(&s.env)),
+        Err(Ok(Error::Unauthorized))
+    );
+
+    // A removed pauser is rejected immediately by the pause entrypoints.
+    c.remove_emergency_pauser(&s.admin, &backup);
+    assert!(!c.is_emergency_pauser(&backup));
+    assert_eq!(
+        c.try_emergency_pause_all(&backup, &s.reason()),
+        Err(Ok(Error::Unauthorized))
+    );
+    assert_eq!(all_paused(&s), [false, false, false]);
+    assert_eq!(
+        c.try_remove_emergency_pauser(&s.admin, &backup),
+        Err(Ok(Error::EmergencyPauserNotFound))
+    );
+}
+
+#[test]
+fn test_emergency_pauser_registry_is_bounded_and_never_empty() {
+    let s = setup();
+    let c = s.client();
+    for _ in 1..MAX_EMERGENCY_PAUSERS {
+        c.add_emergency_pauser(&s.admin, &Address::generate(&s.env));
+    }
+    assert_eq!(c.list_emergency_pausers().len(), MAX_EMERGENCY_PAUSERS);
+    assert_eq!(
+        c.try_add_emergency_pauser(&s.admin, &Address::generate(&s.env)),
+        Err(Ok(Error::EmergencyPauserLimitReached))
+    );
+
+    // Removing down to a single pauser works; removing the last one does not.
+    let registered = c.list_emergency_pausers();
+    for pauser in registered.iter().skip(1) {
+        c.remove_emergency_pauser(&s.admin, &pauser);
+    }
+    assert_eq!(c.list_emergency_pausers().len(), 1);
+    assert_eq!(
+        c.try_remove_emergency_pauser(&s.admin, &s.pauser),
+        Err(Ok(Error::LastEmergencyPauser))
+    );
+}
+
+#[test]
+fn test_set_emergency_pauser_replaces_registry() {
+    let s = setup();
+    let c = s.client();
+    let backup = Address::generate(&s.env);
+    let replacement = Address::generate(&s.env);
+    c.add_emergency_pauser(&s.admin, &backup);
+
+    c.set_emergency_pauser(&s.admin, &replacement);
+    assert_eq!(
+        c.list_emergency_pausers(),
+        Vec::from_array(&s.env, [replacement.clone()])
+    );
+    assert_eq!(
+        c.try_emergency_pause_all(&s.pauser, &s.reason()),
+        Err(Ok(Error::Unauthorized))
+    );
+    assert_eq!(
+        c.try_emergency_pause_all(&backup, &s.reason()),
+        Err(Ok(Error::Unauthorized))
+    );
+}

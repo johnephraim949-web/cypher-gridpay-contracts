@@ -84,3 +84,55 @@ jobs:
               sys.exit(1)
           print("All external GitHub Actions are pinned to 40-character commit SHAs.")
           PY
+
+  manifest-validation:
+    name: Validate package.json manifests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Reject malformed JSON and duplicate keys in package manifests
+        run: |
+          python3 - <<'PY'
+          import json, pathlib, sys
+
+          failures = []
+          for path in sorted(pathlib.Path(".").rglob("package*.json")):
+              if "node_modules" in path.parts:
+                  continue
+              duplicates = []
+              def hook(pairs):
+                  keys = [key for key, _ in pairs]
+                  duplicates.extend(sorted({key for key in keys if keys.count(key) > 1}))
+                  return dict(pairs)
+              try:
+                  json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=hook)
+              except Exception as error:
+                  failures.append(f"{path}: invalid JSON: {error}")
+                  continue
+              if duplicates:
+                  failures.append(f"{path}: duplicate keys: {', '.join(duplicates)}")
+          if failures:
+              print("\n".join(failures), file=sys.stderr)
+              sys.exit(1)
+          print("All package manifests are valid JSON with no duplicate keys.")
+          PY
+
+      - name: Verify service telemetry copies match the shared package
+        run: |
+          python3 - <<'PY'
+          import pathlib, sys
+
+          shared = pathlib.Path("packages/telemetry/src/index.ts").read_text(encoding="utf-8")
+          failures = []
+          for service in ("relayer", "crank-worker"):
+              copy = pathlib.Path(f"services/{service}/src/telemetry.ts").read_text(encoding="utf-8")
+              if not copy.endswith(shared):
+                  failures.append(f"services/{service}/src/telemetry.ts is out of sync with packages/telemetry/src/index.ts")
+          if failures:
+              print("\n".join(failures), file=sys.stderr)
+              sys.exit(1)
+          print("Service telemetry copies match @cypher-gridpay/telemetry.")
+          PY
