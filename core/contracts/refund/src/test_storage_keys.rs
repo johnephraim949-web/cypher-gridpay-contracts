@@ -953,3 +953,8 @@ fn test_finalized_refund_is_committed_to_accumulator() {
     let proof = merkle_proof(&env, &levels, &zeros, 0);
     assert!(client.verify_archived_record_inclusion(&leaf, &0, &proof));
 }
+
+// Issue #570: golden XDR snapshot tests live in `test_xdr_snapshots.rs`
+// alongside this storage-key audit.
+#[path = "test_xdr_snapshots.rs"]
+mod test_xdr_snapshots;

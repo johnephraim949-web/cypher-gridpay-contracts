@@ -1,8 +1,13 @@
 #![no_std]
 
+mod escape_hatch;
+
+pub use escape_hatch::{EscapeClaim, EscapeState, MAX_PAUSE_CEILING_LEDGERS};
+
 #[cfg(test)]
-#[path = "test.rs"]
-mod external_tests;
+mod test;
+#[cfg(test)]
+mod test_xdr_snapshots;
 
 use escrow::EscrowContractClient;
 use payments::PaymentContractClient;
@@ -38,6 +43,23 @@ pub enum Error {
     ParameterCooldownActive = 19,
     DependencyStillPaused = 20,
     DuplicateApproval = 21,
+    // Issue #571: supreme-dispute quorum / slashing
+    DuplicateSigner = 22,
+    TooManyArbitrators = 23,
+    // Issue #573: escape hatch
+    EscapeHatchNotReady = 24,
+    EscapeHatchActive = 25,
+    // Variants already returned by treasury-harvest, rotation and upgrade
+    // entry points below but missing from this enum.
+    InvalidTreasuryAllocation = 26,
+    TreasuryAllocationNotSet = 27,
+    FeeHarvestFailed = 28,
+    FeeHarvestNotReceived = 29,
+    InvalidUpgradeTarget = 30,
+    RotationToCurrentAddress = 31,
+    RotationTargetNotReady = 32,
+    PeerSyncFailed = 33,
+    SupremeDisputeNotEscalated = 34,
 }
 
 /// Identifies which downstream contract address is being rotated.
@@ -120,6 +142,33 @@ pub struct ContractTargetUpdated {
     pub updated_at: u64,
 }
 
+/// Distinct authorized signers (stored admin + stored pauser) required to
+/// resolve a supreme dispute (Issue #571).
+pub const REQUIRED_SUPREME_QUORUM: u32 = 2;
+
+/// Maximum corrupt arbitrators that may be slashed in one supreme ruling,
+/// bounding cross-contract work (Issue #571).
+pub const MAX_SLASH_ARBITRATORS: u32 = 10;
+
+/// Emitted when a corrupt arbitrator's stake is slashed by a supreme ruling
+/// (Issue #571).
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ArbitratorSupremeSlashed {
+    pub refund_id: u64,
+    pub arbitrator: Address,
+    pub amount: i128,
+    pub recipient: Address,
+}
+
+/// Emitted when the pause-ceiling escape hatch activates (Issue #573).
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EscapeHatchActivated {
+    pub pause_started_ledger: u64,
+    pub activated_at_ledger: u64,
+}
+
 #[contracttype]
 pub enum DataKey {
     Admin,
@@ -139,6 +188,12 @@ pub enum DataKey {
     ProtocolParameters,
     ParameterLastUpdated(ProtocolParameter),
     TargetPauseState(ContractTarget),
+    DeprecatedContracts(ContractTarget),
+    TreasuryAllocation,
+    TreasuryRecipients,
+    ReentrancyLock,
+    // Issue #573: persisted escape-hatch state
+    EscapeState,
 }
 
 /// How long an upgrade proposal stays executable once its timelock has
@@ -561,6 +616,16 @@ impl AdminContract {
             Self::write_target_pause_state(&env, &target, &pauser, &reason, None);
         }
 
+        // Issue #573: persist the pause onset for the escape-hatch ceiling.
+        // Only the transition out of `Normal` starts the clock, so pausing
+        // again while already paused cannot defer the ceiling.
+        if matches!(Self::escape_state(&env), EscapeState::Normal) {
+            env.storage().instance().set(
+                &DataKey::EscapeState,
+                &EscapeState::Paused(env.ledger().sequence()),
+            );
+        }
+
         // Emit audit event
         env.events().publish(
             (Symbol::new(&env, "emergency_pause_all"), pauser.clone()),
@@ -584,6 +649,11 @@ impl AdminContract {
     pub fn emergency_unpause_all(env: Env, pauser: Address) -> Result<(), Error> {
         pauser.require_auth();
         Self::require_pauser(&env, &pauser)?;
+        // Issue #573: an active escape hatch must not be silently reverted;
+        // governance completes recovery explicitly instead.
+        if matches!(Self::escape_state(&env), EscapeState::EscapeActive(_)) {
+            return Err(Error::EscapeHatchActive);
+        }
         let (payment_contract, escrow_contract, refund_contract) =
             Self::get_contract_addresses(&env)?;
 
@@ -599,12 +669,103 @@ impl AdminContract {
             Self::clear_target_pause_state(&env, &target, &pauser);
         }
 
+        // Issue #573: a legitimate unpause resets the pause-ceiling clock.
+        env.storage()
+            .instance()
+            .set(&DataKey::EscapeState, &EscapeState::Normal);
+
         // Emit audit event
         env.events().publish(
             (Symbol::new(&env, "emergency_unpause_all"), pauser.clone()),
             (),
         );
 
+        Ok(())
+    }
+
+    /// Current escape-hatch state (Issue #573).
+    pub fn get_escape_hatch_status(env: Env) -> EscapeState {
+        Self::escape_state(&env)
+    }
+
+    fn escape_state(env: &Env) -> EscapeState {
+        env.storage()
+            .instance()
+            .get(&DataKey::EscapeState)
+            .unwrap_or(EscapeState::Normal)
+    }
+
+    /// Permissionless escape hatch (Issue #573).
+    ///
+    /// Succeeds only when the global pause has been continuously active for
+    /// at least `MAX_PAUSE_CEILING_LEDGERS`. On activation the payment,
+    /// escrow and refund contracts are notified to unlock their user
+    /// self-withdrawal paths (via their unpause entry points, acting through
+    /// the stored pauser identity they recognize), the state transitions to
+    /// `EscapeActive`, and `EscapeHatchActivated` is emitted. Calling again
+    /// while already active is an idempotent no-op.
+    ///
+    /// # Errors
+    /// `Error::EscapeHatchNotReady` before the ceiling is reached, and
+    /// `Error::NotInitialized` before `initialize`.
+    pub fn activate_escape_hatch(env: Env) -> Result<(), Error> {
+        let current_ledger = env.ledger().sequence();
+        let pause_started_ledger = match Self::escape_state(&env) {
+            EscapeState::EscapeActive(_) => return Ok(()),
+            state @ EscapeState::Paused(started) if state.is_escape_ready(current_ledger) => started,
+            _ => return Err(Error::EscapeHatchNotReady),
+        };
+        let pauser: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Pauser)
+            .ok_or(Error::NotInitialized)?;
+        let (payment_contract, escrow_contract, refund_contract) =
+            Self::get_contract_addresses(&env)?;
+
+        PaymentContractClient::new(&env, &payment_contract).unpause_contract(&pauser);
+        EscrowContractClient::new(&env, &escrow_contract).unpause_contract(&pauser);
+        RefundContractClient::new(&env, &refund_contract).unpause_contract(&pauser);
+        for target in [
+            ContractTarget::Payment,
+            ContractTarget::Escrow,
+            ContractTarget::Refund,
+        ] {
+            Self::clear_target_pause_state(&env, &target, &pauser);
+        }
+
+        env.storage().instance().set(
+            &DataKey::EscapeState,
+            &EscapeState::EscapeActive(current_ledger),
+        );
+        (EscapeHatchActivated {
+            pause_started_ledger,
+            activated_at_ledger: current_ledger,
+        })
+        .publish(&env);
+        Ok(())
+    }
+
+    /// Explicit governance recovery from an active escape hatch
+    /// (Issue #573). This is the only way back to `Normal` once the hatch
+    /// has activated; `emergency_unpause_all` refuses while it is active.
+    ///
+    /// # Errors
+    /// `Error::Unauthorized` for anyone but the stored admin, and
+    /// `Error::EscapeHatchNotReady` when no escape hatch is active.
+    pub fn complete_escape_recovery(env: Env, admin: Address) -> Result<(), Error> {
+        admin.require_auth();
+        Self::require_admin(&env, &admin)?;
+        if !matches!(Self::escape_state(&env), EscapeState::EscapeActive(_)) {
+            return Err(Error::EscapeHatchNotReady);
+        }
+        env.storage()
+            .instance()
+            .set(&DataKey::EscapeState, &EscapeState::Normal);
+        env.events().publish(
+            (Symbol::new(&env, "escape_recovery_completed"), admin),
+            env.ledger().sequence(),
+        );
         Ok(())
     }
 
@@ -1864,46 +2025,120 @@ impl AdminContract {
     ///
     /// # Errors
     /// Returns `Error::UpgradeProposalNotFound` if the proposal does not exist.
-        /// Issue #294: Court-of-final-resort cross-contract escalation from Refund arbitration
-    /// to Orchestrator governance council super-panel.
-    pub fn resolve_supreme_dispute(
-        env: Env,
-        admins: Vec<Address>,
-        refund_id: u64,
-        approve_customer: bool,
-        _slash_corrupt_arbitrators: Vec<Address>,
-    ) -> Result<(), Error> {
-        let stored_admin: Address = env
-            .storage()
-            .instance()
-            .get(&DataKey::Admin)
-            .ok_or(Error::NotInitialized)?;
-
-        let mut admin_authenticated = false;
-        for admin in admins.iter() {
-            admin.require_auth();
-            if admin == stored_admin {
-                admin_authenticated = true;
+        /// Issue #294/#571: Court-of-final-resort cross-contract escalation
+        /// from Refund arbitration to the orchestrator governance council.
+        ///
+        /// A genuine distinct M-of-N quorum is required: every signer in
+        /// `admins` must be an active authorized super-admin/guardian (the
+        /// stored admin or the stored pauser), duplicates are rejected with
+        /// `Error::DuplicateSigner`, each signer must authorize, and at
+        /// least `REQUIRED_SUPREME_QUORUM` distinct signers must sign, so a
+        /// single admin can never resolve a supreme dispute alone.
+        ///
+        /// Each address in `slash_corrupt_arbitrators` (capped at
+        /// `MAX_SLASH_ARBITRATORS`) has its full arbitrator stake slashed on
+        /// the refund contract to the refund customer, emitting
+        /// `ArbitratorSupremeSlashed` per arbitrator actually slashed.
+        pub fn resolve_supreme_dispute(
+            env: Env,
+            admins: Vec<Address>,
+            refund_id: u64,
+            approve_customer: bool,
+            slash_corrupt_arbitrators: Vec<Address>,
+        ) -> Result<(), Error> {
+            if slash_corrupt_arbitrators.len() > MAX_SLASH_ARBITRATORS {
+                return Err(Error::TooManyArbitrators);
             }
-        }
-        if !admin_authenticated {
-            return Err(Error::Unauthorized);
-        }
+            let stored_admin: Address = env
+                .storage()
+                .instance()
+                .get(&DataKey::Admin)
+                .ok_or(Error::NotInitialized)?;
+            let stored_pauser: Address = env
+                .storage()
+                .instance()
+                .get(&DataKey::Pauser)
+                .ok_or(Error::NotInitialized)?;
 
-        let refund_contract: Address = env
-            .storage()
-            .instance()
-            .get(&DataKey::RefundContract)
-            .ok_or(Error::NotInitialized)?;
-        RefundContractClient::new(&env, &refund_contract)
-            .apply_supreme_refund_ruling(&stored_admin, &refund_id, &approve_customer);
+            if admins.is_empty() {
+                return Err(Error::InsufficientApprovals);
+            }
+            let mut unique_signers: Vec<Address> = Vec::new(&env);
+            for signer in admins.iter() {
+                if unique_signers.contains(&signer) {
+                    return Err(Error::DuplicateSigner);
+                }
+                if signer != stored_admin && signer != stored_pauser {
+                    return Err(Error::Unauthorized);
+                }
+                unique_signers.push_back(signer.clone());
+            }
+            if unique_signers.len() < REQUIRED_SUPREME_QUORUM {
+                return Err(Error::InsufficientApprovals);
+            }
+            for signer in unique_signers.iter() {
+                signer.require_auth();
+            }
 
-        env.events().publish(
-            (Symbol::new(&env, "supreme_dispute_resolved"), refund_id),
-            approve_customer,
-        );
-        Ok(())
-    }
+            let refund_contract: Address = env
+                .storage()
+                .instance()
+                .get(&DataKey::RefundContract)
+                .ok_or(Error::NotInitialized)?;
+            let refund_client = RefundContractClient::new(&env, &refund_contract);
+            let refund = refund_client.get_refund(&refund_id);
+            if refund.status != refund::RefundStatus::EscalatedToSupremeCouncil {
+                return Err(Error::SupremeDisputeNotEscalated);
+            }
+            let customer = refund.customer.clone();
+
+            // The refund contract recognizes the stored pauser as its admin
+            // identity (the same identity emergency pause acts through).
+            // Apply the ruling through its audited admin-override entry
+            // point, preserving the refund amount.
+            let new_status = if approve_customer {
+                refund::RefundStatus::Approved
+            } else {
+                refund::RefundStatus::PermanentlyDenied
+            };
+            refund_client.admin_override_policy(
+                &stored_pauser,
+                &refund_id,
+                &new_status,
+                &refund.amount,
+                &String::from_str(&env, "supreme council ruling"),
+            );
+
+            let mut slashed: Vec<Address> = Vec::new(&env);
+            for arbitrator in slash_corrupt_arbitrators.iter() {
+                if slashed.contains(&arbitrator) {
+                    continue;
+                }
+                slashed.push_back(arbitrator.clone());
+                let stake = refund_client.get_arbitrator_stake(&arbitrator);
+                if stake > 0 {
+                    refund_client.slash_arbitrator_stake(
+                        &stored_pauser,
+                        &arbitrator,
+                        &stake,
+                        &customer,
+                    );
+                    (ArbitratorSupremeSlashed {
+                        refund_id,
+                        arbitrator: arbitrator.clone(),
+                        amount: stake,
+                        recipient: customer.clone(),
+                    })
+                    .publish(&env);
+                }
+            }
+
+            env.events().publish(
+                (Symbol::new(&env, "supreme_dispute_resolved"), refund_id),
+                approve_customer,
+            );
+            Ok(())
+        }
 
     /// Sets how harvested protocol fees are split, and where each part goes.
     ///
@@ -2089,7 +2324,7 @@ impl AdminContract {
 }
 
 #[cfg(test)]
-mod test {
+mod inline_tests {
     use super::*;
     use soroban_sdk::testutils::{Address as _, Events, Ledger};
     use soroban_sdk::{IntoVal, Symbol, TryFromVal};
@@ -2703,7 +2938,3 @@ mod test {
 
 #[cfg(test)]
 mod schema_version_test;
-
-#[cfg(test)]
-#[path = "test.rs"]
-mod admin_test;
