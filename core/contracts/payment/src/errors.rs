@@ -38,6 +38,9 @@ pub enum BasicError {
     InvalidInterval = 124,
     InvalidBps = 125,
     SchemaAlreadyAtTarget = 126,
+    AlreadyInitialized = 133,
+    ArchiveAccumulatorFull = 134,
+    ArithmeticOverflow = 135,
 }
 
 // ============================================================================

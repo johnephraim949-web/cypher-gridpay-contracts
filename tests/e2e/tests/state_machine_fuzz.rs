@@ -126,7 +126,9 @@ impl Sut {
 
     fn payment_status(&self, id: u64) -> PaymentStatus {
         self.env.as_contract(&self.payment.address, || {
-            PaymentContract::get_payment(&self.env, id).status
+            PaymentContract::get_payment(&self.env, id)
+                .expect("tracked payment exists")
+                .status
         })
     }
 

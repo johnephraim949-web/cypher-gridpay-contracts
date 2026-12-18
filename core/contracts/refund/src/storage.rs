@@ -128,13 +128,24 @@ where
 
 /// Appends a leaf to the accumulator and returns its index.
 ///
-/// # Panics
-/// Panics once all 2^`MERKLE_TREE_DEPTH` leaves are used.
-pub fn append_archived_leaf(env: &Env, leaf: BytesN<32>) -> u64 {
+/// # Errors
+/// Returns `ArchiveAccumulatorFull` once all 2^`MERKLE_TREE_DEPTH` leaves
+/// are used.
+pub fn append_archived_leaf(
+    env: &Env,
+    leaf: BytesN<32>,
+) -> Result<u64, crate::Error> {
     let mut imt = get_merkle_frontier(env);
     let index = imt.leaf_count;
     if index >= 1u64 << MERKLE_TREE_DEPTH {
-        panic!("archived record accumulator is full");
+        return Err(crate::Error::Ext(
+            crate::ExtError::ArchiveAccumulatorFull,
+        ));
+    }
+    // A stored frontier shorter than the tree depth (corrupt/legacy state)
+    // is padded with zero leaves so indexed writes below stay in bounds.
+    while imt.frontier.len() < MERKLE_TREE_DEPTH {
+        imt.frontier.push_back(BytesN::from_array(env, &[0u8; 32]));
     }
 
     let mut node = leaf;
@@ -145,7 +156,8 @@ pub fn append_archived_leaf(env: &Env, leaf: BytesN<32>) -> u64 {
             imt.frontier.set(level, node.clone());
             node = hash_pair(env, &node, &zero);
         } else {
-            node = hash_pair(env, &imt.frontier.get_unchecked(level), &node);
+            let left = imt.frontier.get(level).unwrap_or_else(|| zero.clone());
+            node = hash_pair(env, &left, &node);
         }
         zero = hash_pair(env, &zero, &zero);
         position >>= 1;
@@ -154,7 +166,7 @@ pub fn append_archived_leaf(env: &Env, leaf: BytesN<32>) -> u64 {
     imt.root = node;
     imt.leaf_count += 1;
     set_persistent(env, &MERKLE_FRONTIER_KEY, &imt);
-    index
+    Ok(index)
 }
 
 /// Checks that `leaf_hash` sits at `index` under the current root, given its

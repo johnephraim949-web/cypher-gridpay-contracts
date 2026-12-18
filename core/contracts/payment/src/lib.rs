@@ -1,6 +1,7 @@
 // This contract uses a multi-level enum structure for DataKey and Error to stay within
 // Soroban's 50-variant XDR limit. Each sub-enum must have <= 50 variants.
 #![no_std]
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 #[cfg(test)]
 extern crate std;
@@ -235,6 +236,12 @@ pub enum BasicError {
     MigrationInProgress = 131,
     /// Daily tier volume limit exceeded for this merchant.
     DailyTierLimitExceeded = 132,
+    /// Contract has already been initialized. Initialization is one-time only.
+    AlreadyInitialized = 133,
+    /// Archived-record Merkle accumulator is full (all 2^20 leaves used).
+    ArchiveAccumulatorFull = 134,
+    /// Checked arithmetic overflowed or received an out-of-domain operand.
+    ArithmeticOverflow = 135,
 }
 
 /// Errors relating to payment lifecycle, settlement, and scheduling.
@@ -616,7 +623,7 @@ impl TryFrom<soroban_sdk::Error> for Error {
             if code >= 200 && code <= 236 {
                 return Ok(Error::Payment(unsafe { core::mem::transmute(code) }));
             }
-            if code >= 100 && code <= 132 {
+            if code >= 100 && code <= 135 {
                 return Ok(Error::Basic(unsafe { core::mem::transmute(code) }));
             }
         }
@@ -2604,16 +2611,16 @@ impl PaymentContract {
     /// # Arguments
     /// * `admin` - The initial admin address
     ///
-    /// # Panics
-    /// Panics if the contract has already been initialized.
-    pub fn initialize(env: Env, admin: Address) {
+    /// # Errors
+    /// Returns `AlreadyInitialized` if the contract has already been initialized.
+    pub fn initialize(env: Env, admin: Address) -> Result<(), Error> {
         admin.require_auth();
         if env
             .storage()
             .instance()
             .has(&DataKey::Config(ConfigKey::MultiSigConfig))
         {
-            panic!("already initialized");
+            return Err(Error::Basic(BasicError::AlreadyInitialized));
         }
         let config = MultiSigConfig {
             admins: Vec::from_array(&env, [admin.clone()]),
@@ -2633,6 +2640,7 @@ impl PaymentContract {
             &INITIAL_SCHEMA_VERSION,
         );
         (AdminAdded { admin }).publish(&env);
+        Ok(())
     }
 
     /// Keeper maintenance (the issue's `batch_bump_critical_escrows_and_payments`;
@@ -3209,13 +3217,14 @@ impl PaymentContract {
     /// # Returns
     /// The `MultiSigConfig` containing admin list, required signatures, and proposal TTL.
     ///
-    /// # Panics
-    /// Panics if the multisig configuration has not been initialized.
-    pub fn get_multisig_config(env: Env) -> MultiSigConfig {
+    /// # Errors
+    /// Returns `MultiSigNotInitialized` if the multisig configuration has not
+    /// been initialized.
+    pub fn get_multisig_config(env: Env) -> Result<MultiSigConfig, Error> {
         env.storage()
             .instance()
             .get(&DataKey::Config(ConfigKey::MultiSigConfig))
-            .expect("MultiSig not initialized")
+            .ok_or(Error::Basic(BasicError::MultiSigNotInitialized))
     }
 
     /// Proposes a new admin action for multisig approval.
@@ -4461,14 +4470,14 @@ impl PaymentContract {
     /// # Returns
     /// The `Payment` record.
     ///
-    /// # Panics
-    /// Panics if the payment is not found.
-    pub fn get_payment(env: &Env, payment_id: u64) -> Payment {
+    /// # Errors
+    /// Returns `PaymentError::NotFound` if the payment is not found.
+    pub fn get_payment(env: &Env, payment_id: u64) -> Result<Payment, Error> {
         storage::extend_instance(env);
         env.storage()
             .instance()
             .get(&DataKey::Payment(PaymentKey::Data(payment_id)))
-            .expect("Payment not found")
+            .ok_or(Error::Payment(PaymentError::NotFound))
     }
 
     /// Used by the refund contract for cross-contract ownership verification (#143).
@@ -4671,7 +4680,7 @@ impl PaymentContract {
         }
 
         let bridge = PaymentContract::get_escrowed_payment(env.clone(), payment_id)?;
-        let mut payment = PaymentContract::get_payment(&env, payment_id);
+        let mut payment = PaymentContract::get_payment(&env, payment_id)?;
         if payment.status != PaymentStatus::Pending {
             return Err(Error::Payment(PaymentError::InvalidStatus));
         }
@@ -4737,7 +4746,7 @@ impl PaymentContract {
         }
 
         let bridge = PaymentContract::get_escrowed_payment(env.clone(), payment_id)?;
-        let mut payment = PaymentContract::get_payment(&env, payment_id);
+        let mut payment = PaymentContract::get_payment(&env, payment_id)?;
         if payment.status != PaymentStatus::Pending {
             return Err(Error::Payment(PaymentError::InvalidStatus));
         }
@@ -4795,7 +4804,7 @@ impl PaymentContract {
         }
 
         let bridge = PaymentContract::get_escrowed_payment(env.clone(), payment_id)?;
-        let payment = PaymentContract::get_payment(&env, payment_id);
+        let payment = PaymentContract::get_payment(&env, payment_id)?;
         if payment.status != PaymentStatus::Pending {
             return Err(Error::Payment(PaymentError::InvalidStatus));
         }
@@ -4881,7 +4890,7 @@ impl PaymentContract {
             return Err(Error::Payment(PaymentError::AlreadyProcessed));
         }
 
-        let mut payment = PaymentContract::get_payment(&env, payment_id);
+        let mut payment = PaymentContract::get_payment(&env, payment_id)?;
         if payment.status != PaymentStatus::Pending {
             return Err(Error::Payment(PaymentError::InvalidStatus));
         }
@@ -5085,7 +5094,7 @@ impl PaymentContract {
             return Err(Error::Payment(PaymentError::NotFound));
         }
 
-        let mut payment = PaymentContract::get_payment(&env, payment_id);
+        let mut payment = PaymentContract::get_payment(&env, payment_id)?;
 
         // Verify caller is the merchant
         if payment.merchant != merchant {
@@ -5119,7 +5128,10 @@ impl PaymentContract {
         {
             return false;
         }
-        let payment = PaymentContract::get_payment(env, payment_id);
+        let payment = match PaymentContract::get_payment(env, payment_id) {
+            Ok(payment) => payment,
+            Err(_) => return false,
+        };
         payment.expires_at > 0 && env.ledger().timestamp() > payment.expires_at
     }
 
@@ -5142,7 +5154,7 @@ impl PaymentContract {
         {
             return Err(Error::Payment(PaymentError::NotFound));
         }
-        let mut payment = PaymentContract::get_payment(&env, payment_id);
+        let mut payment = PaymentContract::get_payment(&env, payment_id)?;
 
         // Check payment status allows expiry (only allow Pending)
         match payment.status {
@@ -5244,7 +5256,7 @@ impl PaymentContract {
         }
 
         // Check if payment requires multi-sig approval
-        let payment = PaymentContract::get_payment(&env, payment_id);
+        let payment = PaymentContract::get_payment(&env, payment_id)?;
         let threshold = PaymentContract::get_large_payment_threshold(env.clone());
 
         if threshold > 0 && payment.amount > threshold {
@@ -5479,7 +5491,7 @@ impl PaymentContract {
             return Err(Error::Payment(PaymentError::NotFound));
         }
 
-        let mut payment = PaymentContract::get_payment(env, payment_id);
+        let mut payment = PaymentContract::get_payment(env, payment_id)?;
 
         // Before updating status, check if payment is expired
         if PaymentContract::is_payment_expired(env, payment_id) {
@@ -5532,7 +5544,7 @@ impl PaymentContract {
             &payment.token,
             &payment.customer,
             payment.currency.clone(),
-        );
+        )?;
 
         // Storefront settlements are held in their own sub-ledger until the
         // parent merchant sweeps them, so the immediate-payout finality hold
@@ -5642,7 +5654,7 @@ impl PaymentContract {
         // Carve out the portion (if any) that an active auto-escrow rule will route
         // to the escrow contract, so the merchant is only paid what remains. The
         // carved-out amount is transferred to escrow later by `trigger_auto_escrow`.
-        let escrow_carveout = PaymentContract::get_auto_escrow_carveout(env, &payment);
+        let escrow_carveout = PaymentContract::get_auto_escrow_carveout(env, &payment)?;
         let merchant_amount = net_amount - escrow_carveout;
 
         // Issue #109: Checks-Effects-Interactions (CEI) pattern
@@ -5711,12 +5723,13 @@ impl PaymentContract {
             {
                 if forward_config.active {
                     // Calculate the forward amount based on forward_bps
-                    let forward_amount = fixed_math::mul_div_floor_or_panic(
+                    let forward_amount = fixed_math::mul_div_floor(
                         env,
                         merchant_amount,
                         forward_config.forward_bps as i128,
                         10000,
-                    );
+                    )
+                    .map_err(|_| Error::Basic(BasicError::ArithmeticOverflow))?;
 
                     // Transfer the forward amount from merchant to forward_to address
                     if forward_amount > 0 {
@@ -5796,7 +5809,7 @@ impl PaymentContract {
             payment.merchant.clone(),
             payment.amount,
             fee_amount,
-        );
+        )?;
 
         // Attempt to trigger auto-escrow if a rule exists
         // Ignore errors - if there's no rule, payment is below minimum, or already triggered,
@@ -6047,7 +6060,7 @@ impl PaymentContract {
         {
             return Err(Error::Payment(PaymentError::NotFound));
         }
-        let payment = PaymentContract::get_payment(&env, payment_id);
+        let payment = PaymentContract::get_payment(&env, payment_id)?;
         if payment.customer != customer {
             return Err(Error::Basic(BasicError::Unauthorized));
         }
@@ -6161,7 +6174,7 @@ impl PaymentContract {
             return Err(Error::Basic(BasicError::InvalidAmount));
         }
 
-        let mut payment = PaymentContract::get_payment(&env, payment_id);
+        let mut payment = PaymentContract::get_payment(&env, payment_id)?;
 
         // Check if payment is expired
         if PaymentContract::is_payment_expired(&env, payment_id) {
@@ -6174,7 +6187,8 @@ impl PaymentContract {
         }
 
         // Get current outstanding balance
-        let outstanding_balance = PaymentContract::get_outstanding_balance(env.clone(), payment_id);
+        let outstanding_balance =
+            PaymentContract::get_outstanding_balance(env.clone(), payment_id)?;
 
         if outstanding_balance <= 0 {
             return Err(Error::Payment(PaymentError::AlreadyFullyPaid));
@@ -6327,7 +6341,7 @@ impl PaymentContract {
     /// # Returns
     /// The remaining amount in base token units. Returns the full payment amount if no
     /// partial payments have been made.
-    pub fn get_outstanding_balance(env: Env, payment_id: u64) -> i128 {
+    pub fn get_outstanding_balance(env: Env, payment_id: u64) -> Result<i128, Error> {
         // First check if we have an outstanding balance stored
         if let Some(balance) =
             env.storage()
@@ -6336,11 +6350,11 @@ impl PaymentContract {
                     payment_id,
                 )))
         {
-            return balance;
+            return Ok(balance);
         }
 
         // If not, calculate from payment amount and partial payments
-        let payment = PaymentContract::get_payment(&env, payment_id);
+        let payment = PaymentContract::get_payment(&env, payment_id)?;
         let installment_counter: u32 = env
             .storage()
             .instance()
@@ -6370,7 +6384,7 @@ impl PaymentContract {
             &outstanding,
         );
 
-        outstanding
+        Ok(outstanding)
     }
 
     /// Finalizes a payment that has been fully paid through installments.
@@ -6382,13 +6396,14 @@ impl PaymentContract {
     /// `Ok(())` on success, or an error if the payment is not in Pending status or
     /// the outstanding balance is not zero.
     pub fn finalize_installment_payment(env: Env, payment_id: u64) -> Result<(), Error> {
-        let mut payment = PaymentContract::get_payment(&env, payment_id);
+        let mut payment = PaymentContract::get_payment(&env, payment_id)?;
 
         if payment.status != PaymentStatus::Pending {
             return Err(Error::Payment(PaymentError::InvalidStatus));
         }
 
-        let outstanding_balance = PaymentContract::get_outstanding_balance(env.clone(), payment_id);
+        let outstanding_balance =
+            PaymentContract::get_outstanding_balance(env.clone(), payment_id)?;
         if outstanding_balance != 0 {
             return Err(Error::Payment(PaymentError::InvalidStatus));
         }
@@ -6471,7 +6486,7 @@ impl PaymentContract {
             return Err(Error::Payment(PaymentError::NotFound));
         }
 
-        let mut payment = PaymentContract::get_payment(env, payment_id);
+        let mut payment = PaymentContract::get_payment(env, payment_id)?;
 
         // Before updating status, check if payment is expired
         if PaymentContract::is_payment_expired(env, payment_id) {
@@ -6615,7 +6630,7 @@ impl PaymentContract {
             return Err(Error::Payment(PaymentError::NotFound));
         }
 
-        let mut payment = PaymentContract::get_payment(&env, payment_id);
+        let mut payment = PaymentContract::get_payment(&env, payment_id)?;
 
         if PaymentContract::is_payment_expired(&env, payment_id) {
             return Err(Error::Payment(PaymentError::Expired));
@@ -6680,7 +6695,7 @@ impl PaymentContract {
             return Err(Error::Payment(PaymentError::NotFound));
         }
 
-        let mut payment = PaymentContract::get_payment(env, payment_id);
+        let mut payment = PaymentContract::get_payment(env, payment_id)?;
 
         // Check authorization: caller must be customer, merchant, or admin
         let is_authorized = payment.customer == caller || payment.merchant == caller;
@@ -7227,11 +7242,7 @@ impl PaymentContract {
             MerchantDataKey::MerchantActiveSubscriptions(merchant.clone(), page_num),
         ))?;
         let page_offset_u32 = page_offset as u32;
-        if page_offset_u32 < page.len() {
-            Some(page.get(page_offset_u32).unwrap())
-        } else {
-            None
-        }
+        page.get(page_offset_u32)
     }
 
     fn remove_active_subscription_page_entry(env: &Env, merchant: &Address, flat_index: u64) {
@@ -7250,7 +7261,9 @@ impl PaymentContract {
             let mut rebuilt = Vec::new(env);
             for i in 0..page.len() {
                 if i != page_offset_u32 {
-                    rebuilt.push_back(page.get(i).unwrap());
+                    if let Some(subscription_id) = page.get(i) {
+                        rebuilt.push_back(subscription_id);
+                    }
                 }
             }
             if rebuilt.is_empty() {
@@ -7916,7 +7929,7 @@ impl PaymentContract {
             .get(&DataKey::Subscription(SubscriptionKey::Data(
                 subscription_id,
             )))
-            .unwrap();
+            .ok_or(Error::Subscription(SubscriptionError::NotFound))?;
 
         let now = env.ledger().timestamp();
 
@@ -8311,15 +8324,19 @@ impl PaymentContract {
     /// # Returns
     /// The `MeteredSubscription` containing accumulated units, billing cap, and other usage data.
     ///
-    /// # Panics
-    /// Panics if the metered subscription is not found.
-    pub fn get_current_usage(env: Env, subscription_id: u64) -> MeteredSubscription {
+    /// # Errors
+    /// Returns `SubscriptionError::MeteredNotFound` if the metered
+    /// subscription is not found.
+    pub fn get_current_usage(
+        env: Env,
+        subscription_id: u64,
+    ) -> Result<MeteredSubscription, Error> {
         env.storage()
             .instance()
             .get(&DataKey::Subscription(SubscriptionKey::Metered(
                 subscription_id,
             )))
-            .expect("MeteredSubscription not found")
+            .ok_or(Error::Subscription(SubscriptionError::MeteredNotFound))
     }
 
     /// Sets or updates the billing cap for a metered subscription.
@@ -8476,7 +8493,7 @@ impl PaymentContract {
             .get(&DataKey::Subscription(SubscriptionKey::Data(
                 subscription_id,
             )))
-            .unwrap();
+            .ok_or(Error::Subscription(SubscriptionError::NotFound))?;
 
         let config: Option<MultiSigConfig> = env
             .storage()
@@ -8580,7 +8597,7 @@ impl PaymentContract {
             .get(&DataKey::Subscription(SubscriptionKey::Data(
                 subscription_id,
             )))
-            .unwrap();
+            .ok_or(Error::Subscription(SubscriptionError::NotFound))?;
 
         if sub.customer != customer {
             return Err(Error::Basic(BasicError::Unauthorized));
@@ -8628,7 +8645,7 @@ impl PaymentContract {
             .get(&DataKey::Subscription(SubscriptionKey::Data(
                 subscription_id,
             )))
-            .unwrap();
+            .ok_or(Error::Subscription(SubscriptionError::NotFound))?;
 
         if sub.customer != customer {
             return Err(Error::Basic(BasicError::Unauthorized));
@@ -8718,13 +8735,16 @@ impl PaymentContract {
     }
 
     /// Read a single subscription.
-    pub fn get_subscription(env: Env, subscription_id: u64) -> Subscription {
+    ///
+    /// # Errors
+    /// Returns `SubscriptionError::NotFound` if the subscription is not found.
+    pub fn get_subscription(env: Env, subscription_id: u64) -> Result<Subscription, Error> {
         env.storage()
             .instance()
             .get(&DataKey::Subscription(SubscriptionKey::Data(
                 subscription_id,
             )))
-            .expect("Subscription not found")
+            .ok_or(Error::Subscription(SubscriptionError::NotFound))
     }
 
     /// Paginated list of subscriptions for a customer.
@@ -8877,7 +8897,7 @@ impl PaymentContract {
             .get(&DataKey::Subscription(SubscriptionKey::Data(
                 subscription_id,
             )))
-            .unwrap();
+            .ok_or(Error::Subscription(SubscriptionError::NotFound))?;
 
         if sub.status != SubscriptionStatus::InDunning {
             return Err(Error::Subscription(SubscriptionError::NotInDunning));
@@ -9035,7 +9055,7 @@ impl PaymentContract {
             .get(&DataKey::Subscription(SubscriptionKey::Data(
                 subscription_id,
             )))
-            .unwrap();
+            .ok_or(Error::Subscription(SubscriptionError::NotFound))?;
 
         if sub.status != SubscriptionStatus::InDunning
             && sub.status != SubscriptionStatus::Suspended
@@ -9995,17 +10015,17 @@ impl PaymentContract {
         merchant: Address,
         customer: Address,
         currency: Currency,
-    ) -> i128 {
+    ) -> Result<i128, Error> {
         let config: Option<FeeConfig> = env
             .storage()
             .instance()
             .get(&DataKey::Config(ConfigKey::FeeConfig));
         let config = match config {
             None => {
-                return 0;
+                return Ok(0);
             }
             Some(c) if !c.active => {
-                return 0;
+                return Ok(0);
             }
             Some(c) => c,
         };
@@ -10025,9 +10045,9 @@ impl PaymentContract {
             config.min_fee,
             config.max_fee,
             0, // risk surcharge already folded into `effective_bps`
-        );
+        )?;
         if fee <= 0 {
-            return 0;
+            return Ok(0);
         }
 
         let waived = match PaymentContract::fee_waiver_eligibility(&env, &merchant, &customer, fee)
@@ -10035,7 +10055,7 @@ impl PaymentContract {
             Some((_, waived)) => waived,
             None => 0,
         };
-        fee - waived
+        Ok(fee - waived)
     }
 
     /// Returns the fee record for a given merchant.
@@ -10180,7 +10200,7 @@ impl PaymentContract {
         if bps == 0 {
             return Ok(());
         }
-        let payment = PaymentContract::get_payment(env, payment_id);
+        let payment = PaymentContract::get_payment(env, payment_id)?;
         let fee: i128 = env
             .storage()
             .instance()
@@ -10285,23 +10305,23 @@ impl PaymentContract {
         token: &Address,
         customer: &Address,
         currency: Currency,
-    ) -> (i128, i128) {
+    ) -> Result<(i128, i128), Error> {
         let config: Option<FeeConfig> = env
             .storage()
             .instance()
             .get(&DataKey::Config(ConfigKey::FeeConfig));
         let config = match config {
             None => {
-                return (amount, 0);
+                return Ok((amount, 0));
             }
             Some(c) if !c.active => {
-                return (amount, 0);
+                return Ok((amount, 0));
             }
             Some(c) => c,
         };
 
         if !PaymentContract::is_token_allowed(env, token) {
-            return (amount, 0);
+            return Ok((amount, 0));
         }
 
         let record = PaymentContract::get_or_default_merchant_fee_record(env, merchant.clone());
@@ -10316,10 +10336,10 @@ impl PaymentContract {
             config.min_fee,
             config.max_fee,
             0, // risk surcharge already folded into `effective_bps`
-        );
+        )?;
 
         if fee <= 0 {
-            return (amount, 0);
+            return Ok((amount, 0));
         }
 
         // Apply the merchant's promotional fee waiver (campaign budget cap,
@@ -10331,7 +10351,7 @@ impl PaymentContract {
 
         if fee <= 0 {
             // Fully waived: nothing to collect from the customer.
-            return (amount, 0);
+            return Ok((amount, 0));
         }
 
         let net_amount = amount.saturating_sub(fee);
@@ -10370,7 +10390,7 @@ impl PaymentContract {
         })
         .publish(env);
 
-        (net_amount, fee)
+        Ok((net_amount, fee))
     }
 
     /// Computes the fee amount applying the tier discount, adding the
@@ -10383,10 +10403,11 @@ impl PaymentContract {
         min_fee: i128,
         max_fee: i128,
         risk_surcharge_bps: u32,
-    ) -> i128 {
+    ) -> Result<i128, Error> {
         let discount = PaymentContract::get_tier_discount_bps(tier);
         let effective_bps = fee_bps - (fee_bps * discount) / 10000 + risk_surcharge_bps;
-        let raw_fee = fixed_math::mul_div_ceil_or_panic(env, amount, effective_bps as i128, 10000);
+        let raw_fee = fixed_math::mul_div_ceil(env, amount, effective_bps as i128, 10000)
+            .map_err(|_| Error::Basic(BasicError::ArithmeticOverflow))?;
 
         let fee = if min_fee > 0 && raw_fee < min_fee {
             min_fee
@@ -10400,9 +10421,9 @@ impl PaymentContract {
         };
 
         if fee < 0 {
-            0
+            Ok(0)
         } else {
-            fee
+            Ok(fee)
         }
     }
 
@@ -11077,14 +11098,14 @@ impl PaymentContract {
         merchant: Address,
         payment_amount: i128,
         fee_amount: i128,
-    ) {
+    ) -> Result<(), Error> {
         let config: Option<FeeRebateConfig> = env
             .storage()
             .instance()
             .get(&DataKey::Config(ConfigKey::FeeRebateConfig));
         let config = match config {
             Some(c) if c.active => c,
-            _ => return,
+            _ => return Ok(()),
         };
 
         let now = env.ledger().timestamp();
@@ -11112,12 +11133,13 @@ impl PaymentContract {
 
         accrual.period_volume = accrual.period_volume.saturating_add(payment_amount);
         if accrual.period_volume >= config.threshold_volume {
-            let rebate = fixed_math::mul_div_floor_or_panic(
+            let rebate = fixed_math::mul_div_floor(
                 env,
                 fee_amount,
                 config.rebate_bps as i128,
                 10000,
-            );
+            )
+            .map_err(|_| Error::Basic(BasicError::ArithmeticOverflow))?;
             accrual.accrued_rebate = accrual.accrued_rebate.saturating_add(rebate);
         }
 
@@ -11125,6 +11147,7 @@ impl PaymentContract {
             &DataKey::Merchant(MerchantDataKey::RebateAccrual(merchant)),
             &accrual,
         );
+        Ok(())
     }
 
     fn rebate_leaf_hash(
@@ -11734,7 +11757,7 @@ impl PaymentContract {
                 &entry.token,
                 &entry.customer,
                 entry.currency.clone(),
-            );
+            )?;
 
             // Pull merchant proceeds into the contract, then settle to merchant.
             let token_client = token::Client::new(&env, &entry.token);
@@ -11803,7 +11826,10 @@ impl PaymentContract {
             // Add to group
             let mut found = false;
             for i in 0..groups.len() {
-                let (t, m, sum) = groups.get(i).unwrap();
+                let (t, m, sum) = match groups.get(i) {
+                    Some(group) => group,
+                    None => continue,
+                };
                 if t == entry.token && m == entry.merchant {
                     groups.set(i, (t, m, sum + net_amount));
                     found = true;
@@ -12051,7 +12077,7 @@ impl PaymentContract {
             return Err(Error::Payment(PaymentError::NotFound));
         }
 
-        let payment = PaymentContract::get_payment(&env, payment_id);
+        let payment = PaymentContract::get_payment(&env, payment_id)?;
         if payment.status != PaymentStatus::Pending {
             return Err(Error::Payment(PaymentError::InvalidStatus));
         }
@@ -12098,7 +12124,7 @@ impl PaymentContract {
         {
             return Err(Error::Payment(PaymentError::NotFound));
         }
-        let payment = PaymentContract::get_payment(&env, payment_id);
+        let payment = PaymentContract::get_payment(&env, payment_id)?;
         if payment.status == PaymentStatus::Completed {
             return Ok(());
         }
@@ -12267,8 +12293,10 @@ impl PaymentContract {
                 }
             }
             if best_vol >= 0 {
-                result.push_back(pairs.get(best_idx).unwrap());
-                selected.set(best_idx, true);
+                if let Some(pair) = pairs.get(best_idx) {
+                    result.push_back(pair);
+                    selected.set(best_idx, true);
+                }
             }
         }
         result
@@ -12400,8 +12428,10 @@ impl PaymentContract {
                 }
             }
             if best_vol != i128::MIN {
-                result.push_back(pairs.get(best_idx).unwrap());
-                selected.set(best_idx, true);
+                if let Some(pair) = pairs.get(best_idx) {
+                    result.push_back(pair);
+                    selected.set(best_idx, true);
+                }
             }
         }
         result
@@ -13016,7 +13046,7 @@ impl PaymentContract {
     /// the rule is not found/inactive, or token/amount requirements are not met.
     /// Returns the amount that an active, matching, not-yet-triggered auto-escrow
     /// rule would carve out of `payment` for escrow, or 0 if no rule applies.
-    fn get_auto_escrow_carveout(env: &Env, payment: &Payment) -> i128 {
+    fn get_auto_escrow_carveout(env: &Env, payment: &Payment) -> Result<i128, Error> {
         if env
             .storage()
             .instance()
@@ -13024,7 +13054,7 @@ impl PaymentContract {
                 payment.id,
             )))
         {
-            return 0;
+            return Ok(0);
         }
 
         let rule = match env
@@ -13034,14 +13064,15 @@ impl PaymentContract {
                 payment.merchant.clone(),
             ))) {
             Some(rule) => rule,
-            None => return 0,
+            None => return Ok(0),
         };
 
         if !rule.active || payment.amount < rule.min_amount || payment.token != rule.token {
-            return 0;
+            return Ok(0);
         }
 
-        fixed_math::mul_div_floor_or_panic(env, payment.amount, rule.escrow_bps as i128, 10000)
+        fixed_math::mul_div_floor(env, payment.amount, rule.escrow_bps as i128, 10000)
+            .map_err(|_| Error::Basic(BasicError::ArithmeticOverflow))
     }
 
     pub fn trigger_auto_escrow(env: &Env, payment_id: u64) -> Result<(), Error> {
@@ -13054,7 +13085,7 @@ impl PaymentContract {
             return Err(Error::Payment(PaymentError::NotFound));
         }
 
-        let payment = PaymentContract::get_payment(env, payment_id);
+        let payment = PaymentContract::get_payment(env, payment_id)?;
 
         // Check if auto-escrow already triggered for this payment
         if env
@@ -13094,7 +13125,7 @@ impl PaymentContract {
 
         // Calculate escrow amount based on bps (basis points)
         // escrow_bps is in basis points, so divide by 10000
-        let escrow_amount = PaymentContract::get_auto_escrow_carveout(env, &payment);
+        let escrow_amount = PaymentContract::get_auto_escrow_carveout(env, &payment)?;
         if escrow_amount == 0 {
             return Ok(());
         }
@@ -13456,15 +13487,19 @@ impl PaymentContract {
     /// # Returns
     /// The `LargePaymentProposal` record.
     ///
-    /// # Panics
-    /// Panics if no proposal exists for the given payment ID.
-    pub fn get_large_payment_proposal(env: Env, payment_id: u64) -> LargePaymentProposal {
+    /// # Errors
+    /// Returns `ProposalError::NotFound` if no proposal exists for the given
+    /// payment ID.
+    pub fn get_large_payment_proposal(
+        env: Env,
+        payment_id: u64,
+    ) -> Result<LargePaymentProposal, Error> {
         env.storage()
             .instance()
             .get(&DataKey::State(StateDataKey::LargePaymentProposal(
                 payment_id,
             )))
-            .expect("Large payment proposal not found")
+            .ok_or(Error::Proposal(ProposalError::NotFound))
     }
 
     /// Set payment metadata with encrypted content reference
@@ -13489,15 +13524,18 @@ impl PaymentContract {
             return Err(Error::Payment(PaymentError::NotFound));
         }
 
-        let payment = PaymentContract::get_payment(&env, payment_id);
+        let payment = PaymentContract::get_payment(&env, payment_id)?;
 
-        // Verify caller is customer, merchant, or admin
-        let admin: Address = env
+        // Verify caller is customer, merchant, or admin. A missing admin
+        // record simply means no caller qualifies via the admin path.
+        let admin: Option<Address> = env
             .storage()
             .instance()
-            .get(&DataKey::Config(ConfigKey::Admin))
-            .unwrap();
-        if caller != payment.customer && caller != payment.merchant && caller != admin {
+            .get(&DataKey::Config(ConfigKey::Admin));
+        if caller != payment.customer
+            && caller != payment.merchant
+            && admin.as_ref() != Some(&caller)
+        {
             return Err(Error::Basic(BasicError::Unauthorized));
         }
 
@@ -13604,15 +13642,18 @@ impl PaymentContract {
             return Err(Error::Payment(PaymentError::NotFound));
         }
 
-        let payment = PaymentContract::get_payment(&env, payment_id);
+        let payment = PaymentContract::get_payment(&env, payment_id)?;
 
-        // Verify caller is customer, merchant, or admin
-        let admin: Address = env
+        // Verify caller is customer, merchant, or admin. A missing admin
+        // record simply means no caller qualifies via the admin path.
+        let admin: Option<Address> = env
             .storage()
             .instance()
-            .get(&DataKey::Config(ConfigKey::Admin))
-            .unwrap();
-        if caller != payment.customer && caller != payment.merchant && caller != admin {
+            .get(&DataKey::Config(ConfigKey::Admin));
+        if caller != payment.customer
+            && caller != payment.merchant
+            && admin.as_ref() != Some(&caller)
+        {
             return Err(Error::Basic(BasicError::Unauthorized));
         }
 
@@ -13635,7 +13676,9 @@ impl PaymentContract {
                 // Drop oldest entry by rebuilding without index 0
                 let mut trimmed = Vec::new(&env);
                 for i in 1..history.len() {
-                    trimmed.push_back(history.get(i).unwrap());
+                    if let Some(memo) = history.get(i) {
+                        trimmed.push_back(memo);
+                    }
                 }
                 history = trimmed;
             }
@@ -13884,7 +13927,7 @@ impl PaymentContract {
             .storage()
             .instance()
             .get(&DataKey::Config(ConfigKey::Admin))
-            .expect("Admin not set");
+            .ok_or(Error::Basic(BasicError::NotAnAdmin))?;
         if admin != stored_admin {
             return Err(Error::Basic(BasicError::Unauthorized));
         }
@@ -13928,7 +13971,7 @@ impl PaymentContract {
             .get(&DataKey::Subscription(SubscriptionKey::Data(
                 subscription_id,
             )))
-            .unwrap();
+            .ok_or(Error::Subscription(SubscriptionError::NotFound))?;
 
         if sub.customer != customer {
             return Err(Error::Basic(BasicError::Unauthorized));
@@ -14760,7 +14803,7 @@ impl PaymentContract {
         // PK starts at offset 12
         let mut pk = [0u8; 32];
         for i in 0..32 {
-            pk[i] = xdr.get(12 + (i as u32)).unwrap();
+            pk[i] = xdr.get(12 + (i as u32)).unwrap_or(0);
         }
         BytesN::from_array(env, &pk)
     }
@@ -14769,10 +14812,10 @@ impl PaymentContract {
         let xdr = address.to_xdr(env);
         // Check if it's a Contract address with all-zero bytes
         // Contract address type is 0x00 in the XDR
-        if xdr.get(0).unwrap() == 0 && xdr.get(4).unwrap() == 0 {
+        if xdr.get(0) == Some(0) && xdr.get(4) == Some(0) {
             // Check if all 32 bytes are zero
             for i in 0..32 {
-                if xdr.get(12 + (i as u32)).unwrap() != 0 {
+                if xdr.get(12 + (i as u32)) != Some(0) {
                     return false;
                 }
             }
@@ -15851,12 +15894,12 @@ impl PaymentContract {
     }
 
     /// Returns the finality delay (seconds) that would apply to `payment_id`.
-    pub fn get_required_finality_delay(env: Env, payment_id: u64) -> u64 {
-        let payment = Self::get_payment(&env, payment_id);
+    pub fn get_required_finality_delay(env: Env, payment_id: u64) -> Result<u64, Error> {
+        let payment = Self::get_payment(&env, payment_id)?;
         let legacy = Self::get_finality_config(env.clone())
             .map(|c| c.delay_seconds)
             .unwrap_or(0);
-        finality::compute_required_finality_delay(&env, &payment, legacy)
+        Ok(finality::compute_required_finality_delay(&env, &payment, legacy))
     }
 
     /// Freezes a pending settlement during its finality window (#196). The
@@ -16105,11 +16148,11 @@ impl PaymentContract {
         let len = routes.len();
         for i in 0..len {
             for j in 0..(len.saturating_sub(i + 1)) {
-                let a = routes.get(j).unwrap();
-                let b = routes.get(j + 1).unwrap();
-                if a.effective_cost > b.effective_cost {
-                    routes.set(j, b);
-                    routes.set(j + 1, a);
+                if let (Some(a), Some(b)) = (routes.get(j), routes.get(j + 1)) {
+                    if a.effective_cost > b.effective_cost {
+                        routes.set(j, b);
+                        routes.set(j + 1, a);
+                    }
                 }
             }
         }
@@ -16118,7 +16161,9 @@ impl PaymentContract {
         let mut result: Vec<RouteOption> = Vec::new(&env);
         let cap = core::cmp::min(routes.len(), 3u32);
         for i in 0..cap {
-            result.push_back(routes.get(i).unwrap());
+            if let Some(route) = routes.get(i) {
+                result.push_back(route);
+            }
         }
         result
     }
@@ -16151,7 +16196,7 @@ impl PaymentContract {
         }
 
         // Verify payment exists and belongs to customer
-        let payment = PaymentContract::get_payment(&env, payment_id);
+        let payment = PaymentContract::get_payment(&env, payment_id)?;
         if payment.customer != customer {
             return Err(Error::Basic(BasicError::Unauthorized));
         }
@@ -16200,7 +16245,7 @@ impl PaymentContract {
         merchant.require_auth();
 
         // Check if payment exists and merchant is authorized
-        let payment = Self::get_payment(&env, payment_id);
+        let payment = Self::get_payment(&env, payment_id)?;
         if payment.merchant != merchant {
             return Err(Error::Basic(BasicError::Unauthorized));
         }
@@ -16258,7 +16303,7 @@ impl PaymentContract {
         merchant.require_auth();
 
         // Check if payment exists and merchant is authorized
-        let payment = Self::get_payment(&env, payment_id);
+        let payment = Self::get_payment(&env, payment_id)?;
         if payment.merchant != merchant {
             return Err(Error::Basic(BasicError::Unauthorized));
         }
@@ -16318,7 +16363,7 @@ impl PaymentContract {
         merchant.require_auth();
 
         // Check if payment exists and merchant is authorized
-        let payment = Self::get_payment(&env, payment_id);
+        let payment = Self::get_payment(&env, payment_id)?;
         if payment.merchant != merchant {
             return Err(Error::Basic(BasicError::Unauthorized));
         }
@@ -16666,7 +16711,7 @@ impl PaymentContract {
             preauth.merchant.clone(),
             preauth.customer.clone(),
             Currency::USDC,
-        );
+        )?;
         let merchant_net = capture_amount.saturating_sub(fee);
         let refund = preauth.max_amount.saturating_sub(capture_amount);
 
@@ -17034,7 +17079,10 @@ impl PaymentContract {
         }
         let mut covered: u32 = 0;
         for i in 0..len {
-            let band = bands.get_unchecked(i);
+            let band = match bands.get(i) {
+                Some(band) => band,
+                None => continue,
+            };
             if band.start_minute_utc >= band.end_minute_utc
                 || band.end_minute_utc > MINUTES_PER_DAY
                 || band.rate_per_unit < 0
@@ -17044,7 +17092,10 @@ impl PaymentContract {
             }
             covered += (band.end_minute_utc - band.start_minute_utc) as u32;
             for j in (i + 1)..len {
-                let other = bands.get_unchecked(j);
+                let other = match bands.get(j) {
+                    Some(other) => other,
+                    None => continue,
+                };
                 if band.start_minute_utc < other.end_minute_utc
                     && other.start_minute_utc < band.end_minute_utc
                 {
@@ -17227,7 +17278,10 @@ impl PaymentContract {
         let minute = ((consumed_at % SECONDS_PER_DAY) / 60) as u32;
         let mut band: Option<TariffBand> = None;
         for i in 0..schedule.bands.len() {
-            let candidate = schedule.bands.get_unchecked(i);
+            let candidate = match schedule.bands.get(i) {
+                Some(candidate) => candidate,
+                None => continue,
+            };
             if minute >= candidate.start_minute_utc && minute < candidate.end_minute_utc {
                 band = Some(candidate);
                 break;

@@ -218,12 +218,13 @@ impl RefundContract {
             return Err(Error::Ext(ExtError::RefundStillFunded));
         }
         let after_fee = Self::preview_net_refund(env.clone(), refund.amount).net_amount;
-        let arbitration_fee = fixed_math::mul_div_ceil_or_panic(
+        let arbitration_fee = fixed_math::mul_div_ceil(
             &env,
             after_fee,
             Self::get_arbitration_protocol_fee(env.clone()) as i128,
             10_000,
-        );
+        )
+        .map_err(|_| Error::Ext(ExtError::ArithmeticOverflow))?;
         let after_arbitration = after_fee - arbitration_fee;
         let net = after_arbitration - Self::restocking_fee(&env, &refund).min(after_arbitration);
         let debt = Self::get_merchant_protection_debt(
@@ -361,16 +362,20 @@ impl RefundContract {
             .saturating_sub(fees)
     }
 
-    pub(super) fn allocate_protection_fee(env: &Env, token: &Address, fee: i128) -> i128 {
+    pub(super) fn allocate_protection_fee(
+        env: &Env,
+        token: &Address,
+        fee: i128,
+    ) -> Result<i128, Error> {
         let bps = Self::get_buyer_protection_config(env.clone())
             .filter(|config| config.enabled)
             .map_or(0, |config| config.fee_allocation_bps);
-        let allocated = fixed_math::mul_div_floor_or_panic(env, fee, i128::from(bps), 10_000);
+        let allocated = fixed_math::mul_div_floor(env, fee, i128::from(bps), 10_000)
+            .map_err(|_| Error::Ext(ExtError::ArithmeticOverflow))?;
         if allocated > 0 {
-            Self::credit_protection_pool(env, token, allocated)
-                .unwrap_or_else(|error| soroban_sdk::panic_with_error!(env, error));
+            Self::credit_protection_pool(env, token, allocated)?;
         }
-        allocated
+        Ok(allocated)
     }
 
     fn credit_protection_pool(env: &Env, token: &Address, amount: i128) -> Result<(), Error> {

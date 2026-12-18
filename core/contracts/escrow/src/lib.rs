@@ -1,6 +1,7 @@
 // This contract uses a multi-level enum structure for DataKey and Error to stay within
 // Soroban's 50-variant XDR limit. Each sub-enum must have <= 50 variants.
 #![no_std]
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 #[cfg(test)]
 extern crate std;
@@ -219,6 +220,12 @@ pub enum BasicError {
     InvalidMigrationBatch = 116,
     /// A reentrant call was detected during a fund-moving entry point.
     ReentrantCallDetected = 117,
+    /// Contract has already been initialized. Resolution: initialize only once.
+    AlreadyInitialized = 118,
+    /// Archived-record Merkle accumulator is full. Resolution: no further records can be archived.
+    ArchiveAccumulatorFull = 119,
+    /// Checked fixed-point arithmetic overflowed or had invalid inputs. Resolution: reduce the amount or basis points.
+    ArithmeticOverflow = 120,
 }
 
 /// Errors relating to escrow creation, status transitions, vesting, and expiration.
@@ -444,11 +451,10 @@ impl TryFrom<soroban_sdk::Error> for Error {
             if code >= 300 && code <= 333 {
                 return Ok(Error::Action(unsafe { core::mem::transmute(code) }));
             }
-            if code >= 200 && code <= 236 {
             if code >= 200 && code <= 238 {
                 return Ok(Error::Escrow(unsafe { core::mem::transmute(code) }));
             }
-            if code >= 100 && code <= 117 {
+            if code >= 100 && code <= 120 {
                 return Ok(Error::Basic(unsafe { core::mem::transmute(code) }));
             }
             if code == 999 {
@@ -2329,15 +2335,16 @@ impl EscrowContract {
     /// * `admin` - Address of the signer or participant.
     ///
     /// # Returns
-    /// Nothing.
-    pub fn initialize(env: Env, admin: Address) {
+    /// `Ok(())` on success, or `Err(BasicError::AlreadyInitialized)` if the
+    /// contract was already initialized.
+    pub fn initialize(env: Env, admin: Address) -> Result<(), Error> {
         admin.require_auth();
         if env
             .storage()
             .instance()
             .has(&DataKey::Config(ConfigKey::AdminMultiSig))
         {
-            panic!("already initialized");
+            return Err(Error::Basic(BasicError::AlreadyInitialized));
         }
         let config = MultiSigConfig {
             admins: Vec::from_array(&env, [admin.clone()]),
@@ -2353,6 +2360,7 @@ impl EscrowContract {
             &INITIAL_SCHEMA_VERSION,
         );
         AdminAdded { admin }.publish(&env);
+        Ok(())
     }
 
     /// Proves that `leaf_hash` (SHA-256 of a finalized escrow's XDR) is the
@@ -2556,13 +2564,18 @@ impl EscrowContract {
     /// # Returns
     /// The requested MultiSigConfig value.
     ///
-    /// # Panics
-    /// Panics if required state is missing.
+    /// # Errors
+    /// Aborts with `BasicError::MultiSigNotInitialized` if the contract has
+    /// not been initialized.
     pub fn get_multisig_config(env: Env) -> MultiSigConfig {
-        env.storage()
+        match env
+            .storage()
             .instance()
             .get(&DataKey::Config(ConfigKey::AdminMultiSig))
-            .expect("MultiSig not initialized")
+        {
+            Some(config) => config,
+            None => panic_with_error!(&env, Error::Basic(BasicError::MultiSigNotInitialized)),
+        }
     }
 
     /// Executes propose action.
@@ -3311,7 +3324,7 @@ impl EscrowContract {
             &escrow,
         );
         // Issue #243: commit the finalized escrow to the Merkle accumulator.
-        storage::append_archived_leaf(&env, storage::archived_record_leaf(&env, &escrow));
+        storage::append_archived_leaf(&env, storage::archived_record_leaf(&env, &escrow)).map_err(|_| Error::Basic(BasicError::ArchiveAccumulatorFull))?;
 
         request.executed = true;
         env.storage().instance().set(
@@ -3844,10 +3857,13 @@ impl EscrowContract {
         // registered twice and have their approval weight double-counted
         // toward the release threshold.
         for i in 0..participants.len() {
-            let addr_i = participants.get(i).unwrap().address;
-            for j in (i + 1)..participants.len() {
-                if participants.get(j).unwrap().address == addr_i {
-                    return Err(Error::Basic(BasicError::DuplicateApproval));
+            if let Some(participant_i) = participants.get(i) {
+                for j in (i + 1)..participants.len() {
+                    if let Some(participant_j) = participants.get(j) {
+                        if participant_j.address == participant_i.address {
+                            return Err(Error::Basic(BasicError::DuplicateApproval));
+                        }
+                    }
                 }
             }
         }
@@ -3965,7 +3981,7 @@ impl EscrowContract {
             .storage()
             .instance()
             .get(&DataKey::Escrow(EscrowKey::MultiParty(escrow_id)))
-            .unwrap();
+            .ok_or(Error::Escrow(EscrowError::NotFound))?;
 
         if escrow.status != EscrowStatus::Locked {
             return Err(Error::Escrow(EscrowError::InvalidStatus));
@@ -4055,7 +4071,7 @@ impl EscrowContract {
             .storage()
             .instance()
             .get(&DataKey::Escrow(EscrowKey::MultiParty(escrow_id)))
-            .unwrap();
+            .ok_or(Error::Escrow(EscrowError::NotFound))?;
 
         if escrow.status != EscrowStatus::Locked {
             return Err(Error::Escrow(EscrowError::InvalidStatus));
@@ -4084,7 +4100,7 @@ impl EscrowContract {
             .instance()
             .set(&DataKey::Escrow(EscrowKey::MultiParty(escrow_id)), &escrow);
         // Issue #243: commit the finalized escrow to the Merkle accumulator.
-        storage::append_archived_leaf(&env, storage::archived_record_leaf(&env, &escrow));
+        storage::append_archived_leaf(&env, storage::archived_record_leaf(&env, &escrow)).map_err(|_| Error::Basic(BasicError::ArchiveAccumulatorFull))?;
 
         // Perform transfers
         let token_client = token::Client::new(&env, &escrow.token);
@@ -4092,12 +4108,13 @@ impl EscrowContract {
 
         for p in escrow.participants.iter() {
             if p.share_bps > 0 {
-                let amount = fixed_math::mul_div_floor_or_panic(
+                let amount = fixed_math::mul_div_floor(
                     &env,
                     escrow.total_amount,
                     p.share_bps as i128,
                     10000,
-                );
+                )
+                .map_err(|_| Error::Basic(BasicError::ArithmeticOverflow))?;
                 if amount > 0 {
                     token_client.transfer(&contract_address, &p.address, &amount);
                 }
@@ -4128,11 +4145,10 @@ impl EscrowContract {
         {
             return Err(Error::Escrow(EscrowError::NotFound));
         }
-        Ok(env
-            .storage()
+        env.storage()
             .instance()
             .get(&DataKey::Escrow(EscrowKey::MultiParty(escrow_id)))
-            .unwrap())
+            .ok_or(Error::Escrow(EscrowError::NotFound))
     }
 
     /// Returns (current cumulative approved weight, required threshold) in basis points.
@@ -4562,11 +4578,13 @@ impl EscrowContract {
         // Reject duplicate token addresses
         let len = tokens.len();
         for i in 0..len {
-            let entry_i = tokens.get(i).unwrap();
-            for j in (i + 1)..len {
-                let entry_j = tokens.get(j).unwrap();
-                if entry_i.token == entry_j.token {
-                    return Err(Error::Escrow(EscrowError::InvalidStatus));
+            if let Some(entry_i) = tokens.get(i) {
+                for j in (i + 1)..len {
+                    if let Some(entry_j) = tokens.get(j) {
+                        if entry_i.token == entry_j.token {
+                            return Err(Error::Escrow(EscrowError::InvalidStatus));
+                        }
+                    }
                 }
             }
         }
@@ -4670,7 +4688,7 @@ impl EscrowContract {
             .instance()
             .set(&DataKey::Escrow(EscrowKey::MultiToken(escrow_id)), &escrow);
         // Issue #243: commit the finalized escrow to the Merkle accumulator.
-        storage::append_archived_leaf(&env, storage::archived_record_leaf(&env, &escrow));
+        storage::append_archived_leaf(&env, storage::archived_record_leaf(&env, &escrow)).map_err(|_| Error::Basic(BasicError::ArchiveAccumulatorFull))?;
 
         for entry in escrow.tokens.iter() {
             let token_client = token::Client::new(&env, &entry.token);
@@ -4757,7 +4775,7 @@ impl EscrowContract {
             .instance()
             .set(&DataKey::Escrow(EscrowKey::MultiParty(escrow_id)), &escrow);
         // Issue #243: commit the finalized escrow to the Merkle accumulator.
-        storage::append_archived_leaf(&env, storage::archived_record_leaf(&env, &escrow));
+        storage::append_archived_leaf(&env, storage::archived_record_leaf(&env, &escrow)).map_err(|_| Error::Basic(BasicError::ArchiveAccumulatorFull))?;
 
         let token_client = token::Client::new(&env, &escrow.token);
         token_client.transfer(
@@ -4819,7 +4837,7 @@ impl EscrowContract {
             .instance()
             .set(&DataKey::Escrow(EscrowKey::MultiToken(escrow_id)), &escrow);
         // Issue #243: commit the finalized escrow to the Merkle accumulator.
-        storage::append_archived_leaf(&env, storage::archived_record_leaf(&env, &escrow));
+        storage::append_archived_leaf(&env, storage::archived_record_leaf(&env, &escrow)).map_err(|_| Error::Basic(BasicError::ArchiveAccumulatorFull))?;
 
         for entry in escrow.tokens.iter() {
             let token_client = token::Client::new(&env, &entry.token);
@@ -4838,14 +4856,18 @@ impl EscrowContract {
     /// # Returns
     /// The requested Escrow value.
     ///
-    /// # Panics
-    /// Panics if required state is missing.
+    /// # Errors
+    /// Aborts with `EscrowError::NotFound` if no escrow exists for `escrow_id`.
     pub fn get_escrow(env: &Env, escrow_id: u64) -> Escrow {
         storage::extend_instance(env);
-        env.storage()
+        match env
+            .storage()
             .instance()
             .get(&DataKey::Escrow(EscrowKey::Data(escrow_id)))
-            .expect("Escrow not found")
+        {
+            Some(escrow) => escrow,
+            None => panic_with_error!(env, Error::Escrow(EscrowError::NotFound)),
+        }
     }
 
     /// Approves escrow release.
@@ -5050,13 +5072,13 @@ impl EscrowContract {
             .instance()
             .set(&DataKey::Escrow(EscrowKey::Data(escrow_id)), &escrow);
         // Issue #243: commit the finalized escrow to the Merkle accumulator.
-        storage::append_archived_leaf(&env, storage::archived_record_leaf(&env, &escrow));
+        storage::append_archived_leaf(&env, storage::archived_record_leaf(&env, &escrow)).map_err(|_| Error::Basic(BasicError::ArchiveAccumulatorFull))?;
 
         // Sub-account milestone ledgers are isolated from the parent: a
         // parent-level liquidation may only touch the parent's own remainder.
         let distributable = EscrowContract::parent_liquidatable_amount(&env, &escrow);
         let fee_amount =
-            fixed_math::mul_div_ceil_or_panic(&env, distributable, escrow.fee_bps, 10000);
+            fixed_math::mul_div_ceil(&env, distributable, escrow.fee_bps, 10000).map_err(|_| Error::Basic(BasicError::ArithmeticOverflow))?;
         let merchant_amount = distributable - fee_amount;
         let fee_config = Self::get_escrow_fee_config(env.clone());
 
@@ -5227,7 +5249,7 @@ impl EscrowContract {
             .instance()
             .set(&DataKey::Escrow(EscrowKey::Data(escrow_id)), &escrow);
         // Issue #243: commit the finalized escrow to the Merkle accumulator.
-        storage::append_archived_leaf(&env, storage::archived_record_leaf(&env, &escrow));
+        storage::append_archived_leaf(&env, storage::archived_record_leaf(&env, &escrow)).map_err(|_| Error::Basic(BasicError::ArchiveAccumulatorFull))?;
 
         // Sub-account milestone ledgers are isolated from the parent: a
         // parent-level liquidation may only touch the parent's own remainder.
@@ -5338,12 +5360,13 @@ impl EscrowContract {
                 // Set evidence submission deadline from the configured window
                 let evidence_deadline_seconds =
                     Self::get_evidence_deadline_config(env.clone()).evidence_deadline_seconds;
-                escrow.evidence_deadline =
-                    Some(escrow.dispute_started_at + evidence_deadline_seconds);
+                let evidence_deadline =
+                    escrow.dispute_started_at + evidence_deadline_seconds;
+                escrow.evidence_deadline = Some(evidence_deadline);
 
                 EvidenceDeadlineSet {
                     escrow_id,
-                    deadline: escrow.evidence_deadline.unwrap(),
+                    deadline: evidence_deadline,
                     set_at: escrow.dispute_started_at,
                 }
                 .publish(&env);
@@ -5648,12 +5671,16 @@ impl EscrowContract {
                     EscrowKey::EvidenceCommitment(escrow_id),
                 ));
 
-        if commitment_opt.is_none() {
-            let ipfs_hash = EscrowContract::evidence_bytes_to_label_string(&env, evidence);
-            return EscrowContract::append_evidence_entry(&env, escrow_id, caller, ipfs_hash);
-        }
-
-        let commitment = commitment_opt.unwrap();
+        let commitment = match commitment_opt {
+            Some(commitment) => commitment,
+            None => {
+                let ipfs_hash =
+                    EscrowContract::evidence_bytes_to_label_string(&env, evidence);
+                return EscrowContract::append_evidence_entry(
+                    &env, escrow_id, caller, ipfs_hash,
+                );
+            }
+        };
         let leaf_hash: BytesN<32> = env.crypto().keccak256(&evidence).into();
         if !EscrowContract::verify_keccak_merkle_proof(
             &env,
@@ -5953,16 +5980,13 @@ impl EscrowContract {
     ) -> bool {
         let mut computed = leaf_hash;
         let mut idx = leaf_index as u64;
-        let mut i = 0u32;
-        while i < proof.len() {
-            let sibling = proof.get(i).unwrap();
+        for sibling in proof.iter() {
             computed = if idx % 2 == 0 {
                 EscrowContract::hash_keccak_pair(env, computed, sibling)
             } else {
                 EscrowContract::hash_keccak_pair(env, sibling.clone(), computed)
             };
             idx /= 2;
-            i += 1;
         }
         computed == root
     }
@@ -5983,7 +6007,7 @@ impl EscrowContract {
         let mut tmp = [0u8; 160];
         let mut j = 0u32;
         while j < n {
-            tmp[j as usize] = evidence.get(j).unwrap();
+            tmp[j as usize] = evidence.get(j).unwrap_or(0);
             j += 1;
         }
         String::from_bytes(env, &tmp[..n as usize])
@@ -6517,12 +6541,18 @@ impl EscrowContract {
         let len = index.len();
 
         while i < len {
-            let deadline = index.get(i).unwrap();
+            let deadline = match index.get(i) {
+                Some(deadline) => deadline,
+                None => break,
+            };
             if deadline > now {
                 remaining_index.push_back(deadline);
                 i += 1;
                 while i < len {
-                    remaining_index.push_back(index.get(i).unwrap());
+                    match index.get(i) {
+                        Some(deadline) => remaining_index.push_back(deadline),
+                        None => break,
+                    }
                     i += 1;
                 }
                 break;
@@ -6537,7 +6567,10 @@ impl EscrowContract {
             let mut remaining_ids = Vec::new(&env);
             let mut j = 0u32;
             while j < ids.len() {
-                let escrow_id = ids.get(j).unwrap();
+                let escrow_id = match ids.get(j) {
+                    Some(escrow_id) => escrow_id,
+                    None => break,
+                };
                 if processed >= limit {
                     remaining_ids.push_back(escrow_id);
                 } else if Self::trigger_timeout_resolution(env.clone(), escrow_id).is_ok() {
@@ -6815,7 +6848,7 @@ impl EscrowContract {
             &updated_escrow,
         );
         // Issue #243: commit the finalized escrow to the Merkle accumulator.
-        storage::append_archived_leaf(&env, storage::archived_record_leaf(&env, &updated_escrow));
+        storage::append_archived_leaf(&env, storage::archived_record_leaf(&env, &updated_escrow)).map_err(|_| Error::Basic(BasicError::ArchiveAccumulatorFull))?;
 
         // Remove collateral record
         env.storage()
@@ -7487,7 +7520,7 @@ impl EscrowContract {
             .instance()
             .set(&DataKey::Escrow(EscrowKey::Data(escrow_id)), &escrow_mut);
         // Issue #243: commit the finalized escrow to the Merkle accumulator.
-        storage::append_archived_leaf(&env, storage::archived_record_leaf(&env, &escrow_mut));
+        storage::append_archived_leaf(&env, storage::archived_record_leaf(&env, &escrow_mut)).map_err(|_| Error::Basic(BasicError::ArchiveAccumulatorFull))?;
 
         // CEI: clear the collateral record before paying it out so it cannot
         // be distributed twice.
@@ -8765,14 +8798,11 @@ impl EscrowContract {
     /// # Returns
     /// The requested i128 value.
     ///
-    /// # Panics
-    /// Panics if required state is missing.
-    pub fn get_vested_amount(env: Env, escrow_id: u64) -> i128 {
-        match Self::compute_vested_amount_at(&env, escrow_id, env.ledger().timestamp()) {
-            Ok(amount) => amount,
-            Err(Error::Escrow(EscrowError::NotFound)) => 0,
-            Err(_) => panic!("unexpected error computing vested amount"),
-        }
+    /// # Errors
+    /// Propagates any error from computing the vested amount (for example
+    /// `EscrowError::NotFound` when no vesting schedule exists).
+    pub fn get_vested_amount(env: Env, escrow_id: u64) -> Result<i128, Error> {
+        Self::compute_vested_amount_at(&env, escrow_id, env.ledger().timestamp())
     }
 
     /// Sets vesting acceleration config.
@@ -9142,7 +9172,7 @@ impl EscrowContract {
     ///
     /// # Returns
     /// The amount that can be released
-    pub fn get_releasable_amount(env: Env, escrow_id: u64) -> i128 {
+    pub fn get_releasable_amount(env: Env, escrow_id: u64) -> Result<i128, Error> {
         let vesting_schedule =
             match env
                 .storage()
@@ -9151,11 +9181,11 @@ impl EscrowContract {
                     escrow_id,
                 ))) {
                 Some(schedule) => schedule,
-                None => return 0,
+                None => return Ok(0),
             };
 
-        let vested_amount = EscrowContract::get_vested_amount(env, escrow_id);
-        vested_amount.saturating_sub(vesting_schedule.released_amount)
+        let vested_amount = EscrowContract::get_vested_amount(env, escrow_id)?;
+        Ok(vested_amount.saturating_sub(vesting_schedule.released_amount))
     }
 
     /// Releases vested amounts from the escrow. Can be called multiple times to release
@@ -9229,7 +9259,10 @@ impl EscrowContract {
         if !vesting_schedule.milestones.is_empty() {
             let mut milestones_vec = vesting_schedule.milestones.clone();
             for i in 0..milestones_vec.len() {
-                let mut milestone = milestones_vec.get(i).unwrap();
+                let mut milestone = match milestones_vec.get(i) {
+                    Some(milestone) => milestone,
+                    None => continue,
+                };
                 if !milestone.released
                     && current_timestamp >= milestone.unlock_timestamp
                     && vesting_schedule.released_amount >= milestone.amount
@@ -9410,7 +9443,10 @@ impl EscrowContract {
         let mut found = false;
         let mut milestones = vesting_schedule.milestones.clone();
         for i in 0..milestones.len() {
-            let mut m = milestones.get(i).unwrap();
+            let mut m = match milestones.get(i) {
+                Some(m) => m,
+                None => continue,
+            };
             if m.milestone_id == milestone_id {
                 found = true;
                 if m.released {
@@ -9475,7 +9511,10 @@ impl EscrowContract {
         let mut milestones = vesting_schedule.milestones.clone();
 
         for i in 0..milestones.len() {
-            let mut m = milestones.get(i).unwrap();
+            let mut m = match milestones.get(i) {
+                Some(m) => m,
+                None => continue,
+            };
             if m.milestone_id == milestone_id {
                 found = true;
                 if m.released {
@@ -9765,13 +9804,13 @@ impl EscrowContract {
                     .instance()
                     .set(&DataKey::Escrow(EscrowKey::Data(escrow_id)), &escrow);
                 // Issue #243: commit the finalized escrow to the Merkle accumulator.
-                storage::append_archived_leaf(env, storage::archived_record_leaf(env, &escrow));
+                storage::append_archived_leaf(env, storage::archived_record_leaf(env, &escrow)).map_err(|_| Error::Basic(BasicError::ArchiveAccumulatorFull))?;
 
                 // Sub-account milestone ledgers are isolated from the parent: a
                 // parent-level liquidation may only touch the parent's own remainder.
                 let distributable = EscrowContract::parent_liquidatable_amount(env, &escrow);
                 let fee_amount =
-                    fixed_math::mul_div_ceil_or_panic(env, distributable, escrow.fee_bps, 10000);
+                    fixed_math::mul_div_ceil(env, distributable, escrow.fee_bps, 10000).map_err(|_| Error::Basic(BasicError::ArithmeticOverflow))?;
                 let merchant_amount = distributable - fee_amount;
                 let fee_config = EscrowContract::get_escrow_fee_config(env.clone());
 
@@ -11366,7 +11405,7 @@ impl EscrowContract {
         }
 
         let premium =
-            fixed_math::mul_div_ceil_or_panic(&env, escrow.amount, config.premium_bps, 10000);
+            fixed_math::mul_div_ceil(&env, escrow.amount, config.premium_bps, 10000).map_err(|_| Error::Basic(BasicError::ArithmeticOverflow))?;
         if premium == 0 {
             return Ok(());
         }
@@ -11424,7 +11463,7 @@ impl EscrowContract {
             .get(&DataKey::Config(ConfigKey::InsuranceConfig))
             .ok_or(Error::Basic(BasicError::Unauthorized))?;
         let max_coverage =
-            fixed_math::mul_div_floor_or_panic(&env, escrow.amount, config.max_coverage_bps, 10000);
+            fixed_math::mul_div_floor(&env, escrow.amount, config.max_coverage_bps, 10000).map_err(|_| Error::Basic(BasicError::ArithmeticOverflow))?;
         if amount > max_coverage {
             return Err(Error::Basic(BasicError::Unauthorized));
         }
@@ -12204,10 +12243,10 @@ impl EscrowContract {
                 .instance()
                 .set(&DataKey::Escrow(EscrowKey::Data(escrow_id)), &escrow);
             // Issue #243: commit the finalized escrow to the Merkle accumulator.
-            storage::append_archived_leaf(&env, storage::archived_record_leaf(&env, &escrow));
+            storage::append_archived_leaf(&env, storage::archived_record_leaf(&env, &escrow)).map_err(|_| Error::Basic(BasicError::ArchiveAccumulatorFull))?;
 
             let fee_amount =
-                fixed_math::mul_div_ceil_or_panic(&env, escrow.amount, escrow.fee_bps, 10000);
+                fixed_math::mul_div_ceil(&env, escrow.amount, escrow.fee_bps, 10000).map_err(|_| Error::Basic(BasicError::ArithmeticOverflow))?;
             let merchant_amount = escrow.amount - fee_amount;
             let fee_config = Self::get_escrow_fee_config(env.clone());
 
@@ -13114,12 +13153,13 @@ impl EscrowContract {
         if favor_merchant {
             for p in escrow.participants.iter() {
                 if p.share_bps > 0 {
-                    let amount = fixed_math::mul_div_floor_or_panic(
+                    let amount = fixed_math::mul_div_floor(
                         &env,
                         escrow.total_amount,
                         p.share_bps as i128,
                         10000,
-                    );
+                    )
+                    .map_err(|_| Error::Basic(BasicError::ArithmeticOverflow))?;
                     if amount > 0 {
                         token_client.transfer(&contract_address, &p.address, &amount);
                     }
@@ -13140,12 +13180,13 @@ impl EscrowContract {
             } else {
                 for p in escrow.participants.iter() {
                     if p.share_bps > 0 {
-                        let amount = fixed_math::mul_div_floor_or_panic(
+                        let amount = fixed_math::mul_div_floor(
                             &env,
                             escrow.total_amount,
                             p.share_bps as i128,
                             10000,
-                        );
+                        )
+                        .map_err(|_| Error::Basic(BasicError::ArithmeticOverflow))?;
                         if amount > 0 {
                             token_client.transfer(&contract_address, &p.address, &amount);
                         }
@@ -13243,7 +13284,10 @@ impl EscrowContract {
         let mut has_failure = false;
 
         for i in 0..entries.len() {
-            let entry = entries.get(i).unwrap();
+            let entry = match entries.get(i) {
+                Some(entry) => entry,
+                None => continue,
+            };
             let result = match Self::try_create_single_escrow(&env, &entry, i as u32) {
                 Ok(escrow_id) => BatchEscrowResult {
                     index: i as u32,
@@ -13561,7 +13605,7 @@ impl EscrowContract {
             .instance()
             .set(&DataKey::Escrow(EscrowKey::Data(escrow_id)), &escrow);
         // Issue #243: commit the finalized escrow to the Merkle accumulator.
-        storage::append_archived_leaf(&env, storage::archived_record_leaf(&env, &escrow));
+        storage::append_archived_leaf(&env, storage::archived_record_leaf(&env, &escrow)).map_err(|_| Error::Basic(BasicError::ArchiveAccumulatorFull))?;
 
         // Sub-account milestone ledgers are isolated from the parent: a
         // parent-level liquidation may only touch the parent's own remainder.
@@ -13685,12 +13729,13 @@ impl EscrowContract {
                 return Err(Error::Escrow(EscrowError::RenewalPeriodTooLong));
             }
 
-            renewal_fee = fixed_math::mul_div_ceil_or_panic(
+            renewal_fee = fixed_math::mul_div_ceil(
                 &env,
                 escrow.amount,
                 config.renewal_fee_bps as i128,
                 10_000,
-            );
+            )
+            .map_err(|_| Error::Basic(BasicError::ArithmeticOverflow))?;
             renewal_count += 1;
 
             env.storage().instance().set(
@@ -14885,7 +14930,7 @@ impl EscrowContract {
         }
 
         let fee_bps = Self::effective_sub_account_fee_bps(&sub, escrow.fee_bps);
-        let fee_amount = fixed_math::mul_div_ceil_or_panic(&env, sub.amount, fee_bps, 10000);
+        let fee_amount = fixed_math::mul_div_ceil(&env, sub.amount, fee_bps, 10000).map_err(|_| Error::Basic(BasicError::ArithmeticOverflow))?;
         let merchant_amount = sub.amount - fee_amount;
 
         // CEI: mark the sub-account released before any transfer so it cannot
@@ -15265,7 +15310,10 @@ impl EscrowContract {
 
         let mut index = 0;
         while index < queue.len() {
-            let current_id = queue.get(index).unwrap();
+            let current_id = match queue.get(index) {
+                Some(current_id) => current_id,
+                None => break,
+            };
             index += 1;
 
             let node = env
@@ -15350,7 +15398,10 @@ impl EscrowContract {
 
         let mut index = 0;
         while index < queue.len() {
-            let current_id = queue.get(index).unwrap();
+            let current_id = match queue.get(index) {
+                Some(current_id) => current_id,
+                None => break,
+            };
             index += 1;
 
             if let Some(node) = env
@@ -15389,9 +15440,9 @@ impl EscrowContract {
 
     fn is_zero_address(env: &Env, address: &Address) -> bool {
         let xdr = address.to_xdr(env);
-        if xdr.get(0).unwrap() == 0 && xdr.get(4).unwrap() == 0 {
+        if xdr.get(0) == Some(0) && xdr.get(4) == Some(0) {
             for i in 0..32 {
-                if xdr.get(12 + (i as u32)).unwrap() != 0 {
+                if xdr.get(12 + (i as u32)) != Some(0) {
                     return false;
                 }
             }

@@ -10,6 +10,8 @@ use soroban_sdk::{
     Vec,
 };
 
+use crate::{BasicError, Error};
+
 /// Approximate number of ledgers closed per day (~5s per ledger).
 pub const DAY_IN_LEDGERS: u32 = 17_280;
 
@@ -236,13 +238,14 @@ where
 
 /// Appends a leaf to the accumulator and returns its index.
 ///
-/// # Panics
-/// Panics once all 2^`MERKLE_TREE_DEPTH` leaves are used.
-pub fn append_archived_leaf(env: &Env, leaf: BytesN<32>) -> u64 {
+/// # Errors
+/// Returns `ArchiveAccumulatorFull` once all 2^`MERKLE_TREE_DEPTH` leaves
+/// are used.
+pub fn append_archived_leaf(env: &Env, leaf: BytesN<32>) -> Result<u64, Error> {
     let mut imt = get_merkle_frontier(env);
     let index = imt.leaf_count;
     if index >= 1u64 << MERKLE_TREE_DEPTH {
-        panic!("archived record accumulator is full");
+        return Err(Error::Basic(BasicError::ArchiveAccumulatorFull));
     }
 
     let mut node = leaf;
@@ -253,7 +256,8 @@ pub fn append_archived_leaf(env: &Env, leaf: BytesN<32>) -> u64 {
             imt.frontier.set(level, node.clone());
             node = hash_pair(env, &node, &zero);
         } else {
-            node = hash_pair(env, &imt.frontier.get_unchecked(level), &node);
+            let left = imt.frontier.get(level).unwrap_or_else(|| zero.clone());
+            node = hash_pair(env, &left, &node);
         }
         zero = hash_pair(env, &zero, &zero);
         position >>= 1;
@@ -262,7 +266,7 @@ pub fn append_archived_leaf(env: &Env, leaf: BytesN<32>) -> u64 {
     imt.root = node;
     imt.leaf_count += 1;
     set_persistent(env, &MERKLE_FRONTIER_KEY, &imt);
-    index
+    Ok(index)
 }
 
 /// Checks that `leaf_hash` sits at `index` under the current root, given its
@@ -345,7 +349,9 @@ pub fn write_sharded<K, F>(
         let mut shard = Vec::new(env);
         let mut i = start;
         while i < end {
-            shard.push_back(items.get(i).unwrap());
+            if let Some(item) = items.get(i) {
+                shard.push_back(item);
+            }
             i += 1;
         }
         set_persistent(env, &shard_key(idx), &shard);

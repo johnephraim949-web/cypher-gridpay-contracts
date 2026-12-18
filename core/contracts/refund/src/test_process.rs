@@ -16,7 +16,6 @@ fn test_initialize() {
 }
 
 #[test]
-#[should_panic(expected = "Already initialized")]
 fn test_initialize_twice_should_fail() {
     let env = Env::default();
     let contract_id = env.register(RefundContract, ());
@@ -24,7 +23,10 @@ fn test_initialize_twice_should_fail() {
     let admin = Address::generate(&env);
 
     client.initialize(&admin);
-    client.initialize(&admin);
+    assert_eq!(
+        client.try_initialize(&admin),
+        Err(Ok(crate::Error::Ext(crate::ExtError::AlreadyInitialized)))
+    );
 }
 
 #[test]
