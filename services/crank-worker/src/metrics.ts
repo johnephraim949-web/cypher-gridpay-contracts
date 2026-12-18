@@ -119,6 +119,16 @@ export class CrankMetrics {
     registers: [this.registry],
   });
 
+  private readonly leaseLost = new Counter({
+    name: "gridpay_crank_lease_lost_total",
+    help: "Number of times a crank worker lost ownership of a task lease during execution",
+    registers: [this.registry],
+  });
+
+  private lastHeartbeatAt = Date.now();
+  private pollIntervalMs = 5_000;
+  private healthChecks?: HealthChecks;
+
   constructor(options: { logSink?: (record: StructuredLogRecord) => void; service?: string; network?: string } = {}) {
     this.service = options.service ?? DEFAULT_SERVICE;
     this.network = options.network ?? process.env.STELLAR_NETWORK ?? "testnet";
@@ -184,6 +194,28 @@ export class CrankMetrics {
     return this.collectorHealthy;
   }
 
+  /** Records a scheduler loop heartbeat; called once per poll iteration. */
+  recordHeartbeat(): void {
+    this.lastHeartbeatAt = Date.now();
+  }
+
+  /** Configures the poll interval used to bound liveness heartbeat staleness. */
+  setPollIntervalMs(pollIntervalMs: number): void {
+    if (Number.isFinite(pollIntervalMs) && pollIntervalMs > 0) this.pollIntervalMs = pollIntervalMs;
+  }
+
+  /** Registers dependency probes used by the `/readyz` endpoint. */
+  setHealthChecks(checks: HealthChecks): void {
+    this.healthChecks = checks;
+  }
+
+  /** Increments the lease-lost counter (issue #588 split-brain protection). */
+  recordLeaseLost(taskId?: string, workerId?: string): void {
+    this.leaseLost.inc();
+    this.log("warn", "crank_lease_lost", { task_id: taskId, worker_id: workerId });
+  }
+=======
+
   setDueQueueDepth(depth: number): void {
     this.dueDepth.set(depth);
   }
@@ -215,9 +247,22 @@ export class CrankMetrics {
 
   async startServer(port: number): Promise<Server> {
     const server = createServer(async (request, response) => {
-      if (request.url === "/metrics") {
+      const path = (request.url ?? "").split("?")[0];
+      if (path === "/metrics") {
         response.writeHead(200, { "Content-Type": this.registry.contentType });
         response.end(await this.render());
+        return;
+      }
+      if (path === "/healthz" && (request.method ?? "GET") === "GET") {
+        const report = this.livenessReport();
+        response.writeHead(report.status === "ok" ? 200 : 503, { "Content-Type": "application/json" });
+        response.end(JSON.stringify(report));
+        return;
+      }
+      if (path === "/readyz" && (request.method ?? "GET") === "GET") {
+        const report = await this.readinessReport();
+        response.writeHead(report.status === "ok" ? 200 : 503, { "Content-Type": "application/json" });
+        response.end(JSON.stringify(report));
         return;
       }
       response.writeHead(404);
@@ -229,4 +274,76 @@ export class CrankMetrics {
     });
     return server;
   }
+
+  /** Liveness report: fails when the scheduler loop heartbeat is stale. */
+  livenessReport(): HealthReport {
+    const ageMs = Date.now() - this.lastHeartbeatAt;
+    const maxAgeMs = 3 * this.pollIntervalMs;
+    const ok = ageMs <= maxAgeMs;
+    return {
+      status: ok ? "ok" : "degraded",
+      checks: {
+        event_loop: { ok: true },
+        scheduler_heartbeat: { ok, age_ms: ageMs, max_age_ms: maxAgeMs },
+      },
+    };
+  }
+
+  /**
+   * Readiness report: verifies PostgreSQL, Soroban RPC and circuit breaker
+   * state. All dependency checks are bounded to 2 seconds.
+   */
+  async readinessReport(): Promise<HealthReport> {
+    const checks: Record<string, HealthCheckResult> = {};
+    const timeoutMs = 2_000;
+    const run = async (name: string, fn: () => Promise<boolean>): Promise<void> => {
+      const started = Date.now();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const ok = await Promise.race([
+          fn(),
+          new Promise<boolean>((_, reject) => {
+            timer = setTimeout(() => reject(new Error("timeout")), timeoutMs);
+            timer.unref?.();
+          }),
+        ]);
+        checks[name] = { ok, duration_ms: Date.now() - started };
+      } catch (error) {
+        checks[name] = {
+          ok: false,
+          duration_ms: Date.now() - started,
+          error: error instanceof Error ? error.message : String(error),
+        };
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    };
+
+    const pending: Promise<void>[] = [];
+    if (this.healthChecks?.postgres) pending.push(run("postgres", this.healthChecks.postgres));
+    if (this.healthChecks?.sorobanRpc) pending.push(run("soroban_rpc", this.healthChecks.sorobanRpc));
+    if (this.healthChecks?.circuitBreaker) pending.push(run("circuit_breaker", this.healthChecks.circuitBreaker));
+    await Promise.all(pending);
+
+    const ok = Object.values(checks).every((check) => check.ok);
+    return { status: ok ? "ok" : "degraded", checks };
+  }
+}
+
+export interface HealthCheckResult {
+  ok: boolean;
+  duration_ms?: number;
+  error?: string;
+  [key: string]: unknown;
+}
+
+export interface HealthReport {
+  status: "ok" | "degraded";
+  checks: Record<string, HealthCheckResult>;
+}
+
+export interface HealthChecks {
+  postgres?: () => Promise<boolean>;
+  sorobanRpc?: () => Promise<boolean>;
+  circuitBreaker?: () => Promise<boolean>;
 }

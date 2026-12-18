@@ -58,6 +58,25 @@ spec:
             - secretRef:
                 name: gridpay-secrets
           {{- end }}
+          {{- if $s.probes }}
+          startupProbe:
+            httpGet:
+              path: {{ $s.probes.startupPath | default "/healthz" }}
+              port: http
+            failureThreshold: 30
+            periodSeconds: 5
+          readinessProbe:
+            httpGet:
+              path: {{ $s.probes.readinessPath | default "/readyz" }}
+              port: http
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: {{ $s.probes.livenessPath | default "/healthz" }}
+              port: http
+            periodSeconds: 20
+            failureThreshold: 3
+          {{- else }}
           startupProbe:
             tcpSocket: {port: http}
             failureThreshold: 30
@@ -69,6 +88,7 @@ spec:
             tcpSocket: {port: http}
             periodSeconds: 20
             failureThreshold: 3
+          {{- end }}
           securityContext:
             {{- toYaml $.Values.containerSecurityContext | nindent 12 }}
           resources:

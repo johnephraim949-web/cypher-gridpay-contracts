@@ -7,6 +7,10 @@ import { CrankWorker } from "./scheduler.js";
 import { PostgresScheduleStore } from "./store/postgres.js";
 import { initTelemetry, shutdownTelemetry } from "./telemetry.js";
 
+interface SchedulerHeartbeat {
+  lastTickAt: number;
+}
+
 async function main(): Promise<void> {
   const config = loadConfig();
   const telemetry = initTelemetry({
@@ -22,7 +26,17 @@ async function main(): Promise<void> {
 
   const stack = createStellarStack(config);
   const metrics = new CrankMetrics();
-  const metricsServer = config.metricsPort === undefined ? undefined : await metrics.startServer(config.metricsPort);
+  const heartbeat: SchedulerHeartbeat = { lastTickAt: Date.now() };
+  const metricsServer =
+    config.metricsPort === undefined
+      ? undefined
+      : await metrics.startServer(config.metricsPort, {
+          pgPool,
+          rpc: stack.rpcGateway,
+          heartbeat,
+          pollIntervalMs: config.pollIntervalMs,
+          circuitState: () => worker.circuitState,
+        });
 
   const pipeline = new SimulateFirstPipeline({
     rpc: stack.rpcGateway,
@@ -46,6 +60,9 @@ async function main(): Promise<void> {
       maxBackoffMs: config.maxBackoffMs,
     },
     logger: (message) => logger.info(message, { component: "crank-scheduler" }),
+    onTick: () => {
+      heartbeat.lastTickAt = Date.now();
+    },
   });
 
   const controller = new AbortController();
