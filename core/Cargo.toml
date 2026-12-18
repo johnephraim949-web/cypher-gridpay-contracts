@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+  "common",
   "contracts/escrow",
   "contracts/payment",
   "contracts/refund",
@@ -9,6 +10,7 @@ members = [
 
 [workspace.dependencies]
 soroban-sdk = "30"
+gridpay-common = { path = "common" }
 test_utils = { path = "test_utils" }
 
 [profile.release]

@@ -10,10 +10,12 @@ doctest = false
 
 [dependencies]
 soroban-sdk = { workspace = true }
+gridpay-common = { workspace = true }
 escrow = { path = "../escrow" }
 
 [dev-dependencies]
 soroban-sdk = { workspace = true, features = ["testutils"] }
+gridpay-common = { workspace = true, features = ["testutils"] }
 escrow = { path = "../escrow" }
 ed25519-dalek = { version = "3.0.0", features = ["rand_core"] }
 rand = "0.10.3"
