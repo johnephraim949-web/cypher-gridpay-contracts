@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { usePathname, useRouter } from 'next/navigation';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import CommandPalette from './CommandPalette';
 
 export type WorkspaceRole = 'customer' | 'merchant' | 'arbitrator' | 'admin';
@@ -80,8 +80,8 @@ export default function AppShell({
   ledger,
   notifications = 0,
 }: AppShellProps) {
-  const pathname = usePathname();
-  const router = useRouter();
+  const { pathname } = useLocation();
+  const navigate = useNavigate();
   const [collapsed, setCollapsed] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -109,9 +109,9 @@ export default function AppShell({
   const switchRole = useCallback(
     (role: WorkspaceRole) => {
       setDrawerOpen(false);
-      router.push(`/${role}`);
+      navigate(`/${role}`);
     },
-    [router],
+    [navigate],
   );
 
   const nav = ROLE_NAV[activeRole];
@@ -165,15 +165,15 @@ export default function AppShell({
           {nav.map((item) => {
             const active = pathname === item.href;
             return (
-              <a
+              <Link
                 key={item.href}
-                href={item.href}
+                to={item.href}
                 aria-current={active ? 'page' : undefined}
                 className={`flex items-center gap-3 rounded px-2 py-2 text-sm ${active ? 'bg-slate-800 text-white' : 'text-slate-300 hover:bg-slate-800/60'}`}
               >
                 <span aria-hidden>{item.icon}</span>
                 {!collapsed && <span>{item.label}</span>}
-              </a>
+              </Link>
             );
           })}
         </nav>
@@ -230,15 +230,15 @@ export default function AppShell({
         {primaryTabs.map((item) => {
           const active = pathname === item.href;
           return (
-            <a
+            <Link
               key={item.href}
-              href={item.href}
+              to={item.href}
               aria-current={active ? 'page' : undefined}
               className={`flex flex-1 flex-col items-center gap-0.5 py-2 text-[11px] ${active ? 'text-indigo-300' : 'text-slate-400'}`}
             >
               <span aria-hidden>{item.icon}</span>
               {item.label}
-            </a>
+            </Link>
           );
         })}
       </nav>
@@ -268,15 +268,15 @@ export default function AppShell({
             </select>
             <nav className="space-y-1">
               {nav.map((item) => (
-                <a
+                <Link
                   key={item.href}
-                  href={item.href}
+                  to={item.href}
                   onClick={() => setDrawerOpen(false)}
                   className="flex items-center gap-3 rounded px-2 py-2 text-sm text-slate-300 hover:bg-slate-800"
                 >
                   <span aria-hidden>{item.icon}</span>
                   {item.label}
-                </a>
+                </Link>
               ))}
             </nav>
           </div>
