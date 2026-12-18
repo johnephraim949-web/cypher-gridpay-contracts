@@ -1,4 +1,5 @@
 #![no_std]
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 use soroban_sdk::{
     contract, contracterror, contractevent, contractimpl, contracttype, token, Address, Bytes,
     BytesN, Env, FromVal, IntoVal, Map, String, Symbol, TryFromVal, Val, Vec,
@@ -520,6 +521,12 @@ pub enum ExtError {
     BuyerProtectionUnavailable = 75,
     RefundStillFunded = 76,
     RefundInsolvent = 77,
+    /// Contract has already been initialized. Resolution: initialize only once.
+    AlreadyInitialized = 78,
+    /// Archived-record Merkle accumulator has no free leaves. Resolution: deploy a new accumulator/contract generation.
+    ArchiveAccumulatorFull = 79,
+    /// Checked arithmetic overflowed. Resolution: reduce the amounts involved and retry.
+    ArithmeticOverflow = 80,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -2205,11 +2212,11 @@ impl RefundContract {
     /// Sets up the default refund policy (30-day window, 100% refund),
     /// admin approval settings, and appeal window.
     ///
-    /// # Panics
-    /// Panics if the contract has already been initialized.
-    pub fn initialize(env: Env, admin: Address) {
+    /// # Errors
+    /// Returns `AlreadyInitialized` if the contract has already been initialized.
+    pub fn initialize(env: Env, admin: Address) -> Result<(), Error> {
         if env.storage().instance().has(&DataKey::Admin) {
-            panic!("Already initialized");
+            return Err(Error::Ext(ExtError::AlreadyInitialized));
         }
         env.storage().instance().set(&DataKey::Admin, &admin);
         env.storage()
@@ -2242,6 +2249,7 @@ impl RefundContract {
         env.storage()
             .instance()
             .set(&DataKey::AppealWindowSeconds, &604800u64);
+        Ok(())
     }
 
     /// Get the current schema version of the contract.
@@ -2514,7 +2522,7 @@ impl RefundContract {
             .instance()
             .has(&DataKey::RefundStatusIndex(refund_id))
         {
-            Self::add_to_status_index(env, refund.status.clone(), refund_id);
+            Self::add_to_status_index(env, refund.status.clone(), refund_id)?;
         }
 
         // Rejection bookkeeping used by the appeal window checks.
@@ -2994,7 +3002,7 @@ impl RefundContract {
         env.storage()
             .instance()
             .set(&DataKey::Refund(refund_id), &refund);
-        Self::add_to_status_index(&env, RefundStatus::Rejected, refund_id);
+        Self::add_to_status_index(&env, RefundStatus::Rejected, refund_id)?;
         Self::release_payment_refund_usage(&env, refund.payment_id, refund.amount);
         Self::record_payment_rejection(&env, refund.payment_id);
         // Issue #4: increment the exponential-backoff denial counter for this customer.
@@ -3105,7 +3113,7 @@ impl RefundContract {
         env.storage()
             .instance()
             .set(&DataKey::Refund(refund_id), &refund);
-        Self::add_to_status_index(&env, RefundStatus::Approved, refund_id);
+        Self::add_to_status_index(&env, RefundStatus::Approved, refund_id)?;
 
         (MerchantOverrideApplied {
             refund_id,
@@ -3158,7 +3166,7 @@ impl RefundContract {
         env.storage()
             .instance()
             .set(&DataKey::Refund(refund_id), &refund);
-        Self::add_to_status_index(env, RefundStatus::PendingAppeal, refund_id);
+        Self::add_to_status_index(env, RefundStatus::PendingAppeal, refund_id)?;
 
         (RefundDeniedEvent {
             refund_id,
@@ -3351,7 +3359,7 @@ impl RefundContract {
             .instance()
             .set(&DataKey::Refund(refund_id), &refund);
 
-        Self::add_to_status_index(&env, RefundStatus::EscalatedToSupremeCouncil, refund_id);
+        Self::add_to_status_index(&env, RefundStatus::EscalatedToSupremeCouncil, refund_id)?;
 
         (SupremeEscalationEvent {
             refund_id,
@@ -3409,7 +3417,7 @@ impl RefundContract {
             env.storage()
                 .instance()
                 .set(&DataKey::Refund(refund.id), &refund);
-            Self::add_to_status_index(&env, RefundStatus::Approved, refund.id);
+            Self::add_to_status_index(&env, RefundStatus::Approved, refund.id)?;
 
             Self::process_refund_internal(&env, admin.clone(), refund.id)?;
         } else {
@@ -3437,7 +3445,7 @@ impl RefundContract {
                 env.storage()
                     .instance()
                     .set(&DataKey::Refund(refund.id), &refund);
-                Self::add_to_status_index(&env, RefundStatus::PermanentlyDenied, refund.id);
+                Self::add_to_status_index(&env, RefundStatus::PermanentlyDenied, refund.id)?;
                 Self::release_payment_refund_usage(&env, refund.payment_id, refund.amount);
                 Self::record_payment_rejection(&env, refund.payment_id);
             }
@@ -4032,7 +4040,7 @@ impl RefundContract {
             .storage()
             .instance()
             .get(&DataKey::Admin)
-            .expect("Admin not set");
+            .ok_or(Error::Core(CoreError::Unauthorized))?;
         if admin != stored_admin {
             return Err(Error::Core(CoreError::Unauthorized));
         }
@@ -4340,7 +4348,7 @@ impl RefundContract {
             .storage()
             .instance()
             .get(&DataKey::Refund(case.refund_id))
-            .unwrap();
+            .ok_or(Error::Core(CoreError::RefundNotFound))?;
         if arbitrator == refund.merchant || arbitrator == refund.customer {
             return Err(Error::Core(CoreError::Unauthorized));
         }
@@ -4429,7 +4437,7 @@ impl RefundContract {
             .storage()
             .instance()
             .get(&DataKey::Refund(case.refund_id))
-            .unwrap();
+            .ok_or(Error::Core(CoreError::RefundNotFound))?;
         // A late arbitration outcome may settle the panel's fees, but a
         // guarantee-paid refund is final even if the panel also approves it.
         if approved && !env.storage().instance().has(&DataKey::GuaranteePayout(case.refund_id)) {
@@ -4442,7 +4450,7 @@ impl RefundContract {
             env.storage()
                 .instance()
                 .set(&DataKey::Refund(case.refund_id), &refund);
-            Self::add_to_status_index(&env, RefundStatus::Approved, refund.id);
+            Self::add_to_status_index(&env, RefundStatus::Approved, refund.id)?;
 
             (RefundApprovedEvent {
                 refund_id: case.refund_id,
@@ -4461,11 +4469,12 @@ impl RefundContract {
             // — no need to wait out the rest of the appeal window.
             Self::remove_from_status_index(&env, RefundStatus::PendingAppeal, refund.id)?;
             refund.status = RefundStatus::Rejected;
-            refund.rejected_at = Some(env.ledger().timestamp());
+            let rejected_at = env.ledger().timestamp();
+            refund.rejected_at = Some(rejected_at);
             env.storage()
                 .instance()
                 .set(&DataKey::Refund(case.refund_id), &refund);
-            Self::add_to_status_index(&env, RefundStatus::Rejected, refund.id);
+            Self::add_to_status_index(&env, RefundStatus::Rejected, refund.id)?;
             Self::release_payment_refund_usage(&env, refund.payment_id, refund.amount);
             Self::record_payment_rejection(&env, refund.payment_id);
 
@@ -4476,7 +4485,7 @@ impl RefundContract {
                 amount: refund.amount,
                 reason_code: refund.reason_code.clone(),
                 rejected_by: env.current_contract_address(),
-                rejected_at: refund.rejected_at.unwrap(),
+                rejected_at,
                 rejection_reason: soroban_sdk::String::from_str(
                     &env,
                     "arbitration case decided against refund",
@@ -4501,7 +4510,7 @@ impl RefundContract {
                 .storage()
                 .instance()
                 .get(&DataKey::PoolToken(case_id))
-                .unwrap();
+                .ok_or(Error::Core(CoreError::InvalidStatus))?;
             let token_client = token::Client::new(&env, &pool_token);
 
             // Get fee configuration
@@ -4514,9 +4523,20 @@ impl RefundContract {
                 fee_config
             {
                 // Calculate shares based on basis points
-                let arbitrator_amount =
-                    fixed_math::mul_div_floor_or_panic(&env, case.fee_pool, config.arbitrator_share_bps as i128, 10000);
-                let treasury_amount = fixed_math::mul_div_floor_or_panic(&env, case.fee_pool, config.treasury_share_bps as i128, 10000);
+                let arbitrator_amount = fixed_math::mul_div_floor(
+                    &env,
+                    case.fee_pool,
+                    config.arbitrator_share_bps as i128,
+                    10000,
+                )
+                .map_err(|_| Error::Ext(ExtError::ArithmeticOverflow))?;
+                let treasury_amount = fixed_math::mul_div_floor(
+                    &env,
+                    case.fee_pool,
+                    config.treasury_share_bps as i128,
+                    10000,
+                )
+                .map_err(|_| Error::Ext(ExtError::ArithmeticOverflow))?;
                 (
                     arbitrator_amount,
                     treasury_amount,
@@ -4530,11 +4550,14 @@ impl RefundContract {
             // Filter to only majority voters
             let mut majority_voters = Vec::new(&env);
             for voter in all_voters.iter() {
-                let vote: ArbitratorVote = env
+                let vote: ArbitratorVote = match env
                     .storage()
                     .instance()
                     .get(&ArbitrationKey::ArbitratorVote(case_id, voter.clone()))
-                    .unwrap();
+                {
+                    Some(vote) => vote,
+                    None => continue,
+                };
 
                 // Check if this voter was in the majority
                 let in_majority = if approved {
@@ -4597,11 +4620,14 @@ impl RefundContract {
         let current_time = env.ledger().timestamp();
 
         for voter in all_voters.iter() {
-            let vote: ArbitratorVote = env
+            let vote: ArbitratorVote = match env
                 .storage()
                 .instance()
                 .get(&ArbitrationKey::ArbitratorVote(case_id, voter.clone()))
-                .unwrap();
+            {
+                Some(vote) => vote,
+                None => continue,
+            };
 
             // Check if this voter was in the majority
             let in_majority = if approved {
@@ -4859,7 +4885,7 @@ impl RefundContract {
                 .storage()
                 .instance()
                 .get(&DataKey::Refund(case.refund_id))
-                .unwrap();
+                .ok_or(Error::Core(CoreError::RefundNotFound))?;
             Self::record_merchant_quota_usage(&env, &refund.merchant, refund.amount)?;
             Self::mark_arbitration_award(&env, case.refund_id);
             // Move the refund in the status index too, or process_refund
@@ -4869,7 +4895,7 @@ impl RefundContract {
             env.storage()
                 .instance()
                 .set(&DataKey::Refund(case.refund_id), &refund);
-            Self::add_to_status_index(&env, RefundStatus::Approved, refund.id);
+            Self::add_to_status_index(&env, RefundStatus::Approved, refund.id)?;
 
             (RefundApprovedEvent {
                 refund_id: case.refund_id,
@@ -5278,8 +5304,11 @@ impl RefundContract {
         let len = reputations.len();
         for i in 0..len {
             for j in 0..(len - i - 1) {
-                let rep_j = reputations.get(j).unwrap();
-                let rep_j_plus_1 = reputations.get(j + 1).unwrap();
+                let (rep_j, rep_j_plus_1) =
+                    match (reputations.get(j), reputations.get(j + 1)) {
+                        (Some(rep_j), Some(rep_j_plus_1)) => (rep_j, rep_j_plus_1),
+                        _ => continue,
+                    };
 
                 let rank_j = Self::arbitrator_confidence_score(&rep_j);
                 let rank_j_plus_1 = Self::arbitrator_confidence_score(&rep_j_plus_1);
@@ -5297,7 +5326,9 @@ impl RefundContract {
         // Return top `limit` arbitrators
         let count = core::cmp::min(limit as u32, reputations.len());
         for i in 0..count {
-            results.push_back(reputations.get(i).unwrap());
+            if let Some(reputation) = reputations.get(i) {
+                results.push_back(reputation);
+            }
         }
 
         results
@@ -5313,7 +5344,7 @@ impl RefundContract {
     ) -> Result<u32, Error> {
         admin.require_auth();
 
-        let stored_admin: Address = env.storage().instance().get(&DataKey::Admin).unwrap();
+        let stored_admin: Address = env.storage().instance().get(&DataKey::Admin).ok_or(Error::Core(CoreError::Unauthorized))?;
         if admin != stored_admin {
             return Err(Error::Core(CoreError::Unauthorized));
         }
@@ -5550,7 +5581,13 @@ impl RefundContract {
                     ci += 1;
                     continue;
                 }
-                let (_, w) = candidates.get(ci).unwrap();
+                let (_, w) = match candidates.get(ci) {
+                    Some(candidate) => candidate,
+                    None => {
+                        ci += 1;
+                        continue;
+                    }
+                };
                 if cursor < cumulative + w {
                     picked_idx = ci;
                     found = true;
@@ -5574,10 +5611,11 @@ impl RefundContract {
             }
 
             if found {
-                let (addr, w) = candidates.get(picked_idx).unwrap();
-                panel.push_back(addr.clone());
-                selected_indices.push_back(picked_idx);
-                remaining_weight = remaining_weight.saturating_sub(w);
+                if let Some((addr, w)) = candidates.get(picked_idx) {
+                    panel.push_back(addr.clone());
+                    selected_indices.push_back(picked_idx);
+                    remaining_weight = remaining_weight.saturating_sub(w);
+                }
             }
 
             round += 1;
@@ -5664,7 +5702,7 @@ impl RefundContract {
             .storage()
             .instance()
             .get(&DataKey::Admin)
-            .expect("Admin not set");
+            .ok_or(Error::Core(CoreError::Unauthorized))?;
         if caller != arbitrator && caller != stored_admin {
             return Err(Error::Core(CoreError::Unauthorized));
         }
@@ -5839,7 +5877,7 @@ impl RefundContract {
     ) -> Result<(), Error> {
         admin.require_auth();
 
-        let stored_admin: Address = env.storage().instance().get(&DataKey::Admin).unwrap();
+        let stored_admin: Address = env.storage().instance().get(&DataKey::Admin).ok_or(Error::Core(CoreError::Unauthorized))?;
         if admin != stored_admin {
             return Err(Error::Core(CoreError::Unauthorized));
         }
@@ -5997,20 +6035,21 @@ impl RefundContract {
         refund_id: u64,
         payout: i128,
         token: &Address,
-    ) -> i128 {
+    ) -> Result<i128, Error> {
         let award_key = ConfigKey::ArbitrationAward(refund_id);
         if !env.storage().instance().has(&award_key) || payout <= 0 {
-            return payout;
+            return Ok(payout);
         }
         // One-shot: an award is paid out once.
         env.storage().instance().remove(&award_key);
 
         let fee_bps = Self::get_arbitration_protocol_fee(env.clone()) as i128;
-        let fee = fixed_math::mul_div_ceil_or_panic(env, payout, fee_bps, 10_000);
+        let fee = fixed_math::mul_div_ceil(env, payout, fee_bps, 10_000)
+            .map_err(|_| Error::Ext(ExtError::ArithmeticOverflow))?;
         if fee <= 0 {
-            return payout;
+            return Ok(payout);
         }
-        let allocated = Self::allocate_protection_fee(env, token, fee);
+        let allocated = Self::allocate_protection_fee(env, token, fee)?;
         let fees_key = ConfigKey::AccumulatedFees(token.clone());
         let accumulated: i128 = env.storage().instance().get(&fees_key).unwrap_or(0);
         env.storage()
@@ -6025,7 +6064,7 @@ impl RefundContract {
             net_award,
         }
         .publish(env);
-        net_award
+        Ok(net_award)
     }
 
     /// Get the accumulated treasury fees from arbitration cases
@@ -6269,7 +6308,7 @@ impl RefundContract {
     pub fn withdraw_treasury_fees(env: Env, admin: Address) -> Result<i128, Error> {
         admin.require_auth();
 
-        let stored_admin: Address = env.storage().instance().get(&DataKey::Admin).unwrap();
+        let stored_admin: Address = env.storage().instance().get(&DataKey::Admin).ok_or(Error::Core(CoreError::Unauthorized))?;
         if admin != stored_admin {
             return Err(Error::Core(CoreError::Unauthorized));
         }
@@ -6301,7 +6340,7 @@ impl RefundContract {
     ) -> Result<(), Error> {
         admin.require_auth();
 
-        let stored_admin: Address = env.storage().instance().get(&DataKey::Admin).unwrap();
+        let stored_admin: Address = env.storage().instance().get(&DataKey::Admin).ok_or(Error::Core(CoreError::Unauthorized))?;
         if admin != stored_admin {
             return Err(Error::Core(CoreError::Unauthorized));
         }
@@ -7000,8 +7039,10 @@ impl RefundContract {
         for i in 1..len {
             let mut j = i;
             while j > 0 {
-                let current = sorted.get(j).unwrap();
-                let prev = sorted.get(j - 1).unwrap();
+                let (current, prev) = match (sorted.get(j), sorted.get(j - 1)) {
+                    (Some(current), Some(prev)) => (current, prev),
+                    _ => break,
+                };
                 if current.days_from_purchase < prev.days_from_purchase {
                     sorted.set(j, prev);
                     sorted.set(j - 1, current);
@@ -7867,7 +7908,11 @@ impl RefundContract {
         Ok(())
     }
 
-    fn add_to_status_index(env: &Env, status: RefundStatus, refund_id: u64) {
+    fn add_to_status_index(
+        env: &Env,
+        status: RefundStatus,
+        refund_id: u64,
+    ) -> Result<(), Error> {
         // Issue #243: every finalized refund is committed to the archived-record
         // Merkle accumulator as the SHA-256 of its XDR.
         if matches!(
@@ -7879,7 +7924,7 @@ impl RefundContract {
                 .instance()
                 .get::<_, Refund>(&DataKey::Refund(refund_id))
             {
-                storage::append_archived_leaf(env, storage::archived_record_leaf(env, &refund));
+                storage::append_archived_leaf(env, storage::archived_record_leaf(env, &refund))?;
             }
         }
 
@@ -7893,6 +7938,7 @@ impl RefundContract {
         env.storage()
             .instance()
             .set(&DataKey::RefundStatusIndex(refund_id), &count);
+        Ok(())
     }
 
     fn remove_from_status_index(
@@ -8155,10 +8201,11 @@ impl RefundContract {
             return Err(Error::Core(CoreError::BatchRefundTooLarge));
         }
         for i in 1..len {
-            let id = refund_ids.get_unchecked(i);
-            for j in 0..i {
-                if refund_ids.get_unchecked(j) == id {
-                    return Err(Error::Ext(ExtError::DuplicateBatchEntry));
+            if let Some(id) = refund_ids.get(i) {
+                for j in 0..i {
+                    if refund_ids.get(j) == Some(id) {
+                        return Err(Error::Ext(ExtError::DuplicateBatchEntry));
+                    }
                 }
             }
         }
@@ -8177,7 +8224,10 @@ impl RefundContract {
         let mut required: Map<Address, i128> = Map::new(&env);
         let mut refunds: Map<u32, Refund> = Map::new(&env);
         for pos in 0..len {
-            let refund_id = refund_ids.get_unchecked(pos);
+            let refund_id = match refund_ids.get(pos) {
+                Some(refund_id) => refund_id,
+                None => return Err(Error::Core(CoreError::InvalidStatus)),
+            };
             let loaded = env
                 .storage()
                 .instance()
@@ -8219,10 +8269,16 @@ impl RefundContract {
         if !atomic {
             for i in 1..eligible.len() {
                 let mut j = i;
-                while j > 0 && eligible.get_unchecked(j - 1) > eligible.get_unchecked(j) {
-                    let a = eligible.get_unchecked(j - 1);
-                    eligible.set(j - 1, eligible.get_unchecked(j));
-                    eligible.set(j, a);
+                while j > 0 {
+                    let (prev, current) = match (eligible.get(j - 1), eligible.get(j)) {
+                        (Some(prev), Some(current)) => (prev, current),
+                        _ => break,
+                    };
+                    if prev <= current {
+                        break;
+                    }
+                    eligible.set(j - 1, current);
+                    eligible.set(j, prev);
                     j -= 1;
                 }
             }
@@ -8232,8 +8288,10 @@ impl RefundContract {
         let mut sync: Vec<RefundSyncEntry> = Vec::new(&env);
         let (mut processed_count, mut failed_count) = (0u32, len - eligible.len());
         for (_, pos) in eligible.iter() {
-            let refund = refunds.get_unchecked(pos);
-            let refund_id = refund_ids.get_unchecked(pos);
+            let (refund, refund_id) = match (refunds.get(pos), refund_ids.get(pos)) {
+                (Some(refund), Some(refund_id)) => (refund, refund_id),
+                _ => continue,
+            };
             let remaining = available.get(refund.token.clone()).unwrap_or(0);
             let outcome = if refund.amount > remaining {
                 Err(Error::Ext(ExtError::InsufficientBatchLiquidity))
@@ -8739,7 +8797,7 @@ impl RefundContract {
         env.storage()
             .instance()
             .set(&DataKey::RefundCounter, &refund_id);
-        Self::add_to_status_index(&env, initial_status.clone(), refund_id);
+        Self::add_to_status_index(&env, initial_status.clone(), refund_id)?;
         storage::record_epoch_reason_stats(
             &env,
             &merchant,
@@ -8866,7 +8924,7 @@ impl RefundContract {
         env.storage()
             .instance()
             .set(&DataKey::Refund(refund_id), &refund);
-        Self::add_to_status_index(env, RefundStatus::Approved, refund_id);
+        Self::add_to_status_index(env, RefundStatus::Approved, refund_id)?;
 
         (RefundApprovedEvent {
             refund_id,
@@ -9061,7 +9119,7 @@ impl RefundContract {
         let fee = Self::deduct_refund_fee(env, refund_id, refund.amount, &refund.token)?;
         // Arbitration awards additionally carry the protocol maintenance fee.
         let net_refund_amount =
-            Self::deduct_arbitration_protocol_fee(env, refund_id, fee.net_amount, &refund.token);
+            Self::deduct_arbitration_protocol_fee(env, refund_id, fee.net_amount, &refund.token)?;
 
         // Issue #234: the restocking fee stays with the merchant.
         let restocking_fee =
@@ -9092,7 +9150,7 @@ impl RefundContract {
         env.storage()
             .instance()
             .set(&DataKey::Refund(refund_id), &refund);
-        Self::add_to_status_index(env, RefundStatus::Processed, refund_id);
+        Self::add_to_status_index(env, RefundStatus::Processed, refund_id)?;
         // Issue #4: a successful payout resets the exponential-backoff counter so
         // the customer is not permanently penalised for past frivolous attempts.
         Self::reset_customer_denied_attempts(env, &refund.customer);
@@ -9832,7 +9890,10 @@ impl RefundContract {
         let mut limit = match customer_limit_opt {
             Some(l) => l,
             None => {
-                let g = global_limit_opt.as_ref().unwrap();
+                let g = match global_limit_opt.as_ref() {
+                    Some(g) => g,
+                    None => return Ok(()),
+                };
                 let (max_requests, window_seconds) = Self::effective_global_rate_limit(g, now);
                 CustomerRefundRateLimit {
                     customer: customer.clone(),
@@ -10150,7 +10211,7 @@ impl RefundContract {
             .storage()
             .instance()
             .get(&DataKey::Admin)
-            .expect("Admin not set");
+            .ok_or(Error::Core(CoreError::Unauthorized))?;
         if admin != stored_admin {
             return Err(Error::Core(CoreError::Unauthorized));
         }
@@ -10192,7 +10253,7 @@ impl RefundContract {
             .storage()
             .instance()
             .get(&DataKey::Admin)
-            .expect("Admin not set");
+            .ok_or(Error::Core(CoreError::Unauthorized))?;
         if admin != stored_admin {
             return Err(Error::Core(CoreError::Unauthorized));
         }
@@ -11207,7 +11268,11 @@ impl RefundContract {
                 BytesN::from_array(&env, &[0u8; 32]),
             );
         }
-        let mut entry: RefundEligibilityEntry = env.storage().instance().get(&key).unwrap();
+        let mut entry: RefundEligibilityEntry = env
+            .storage()
+            .instance()
+            .get(&key)
+            .ok_or(Error::Ext(ExtError::EligibilityEntryNotFound))?;
         entry.category_bitmask = category_bitmask;
         entry.restocking_fee_bps = restocking_fee_bps;
         entry.max_restocking_fee_cap = max_restocking_fee_cap;
@@ -11340,11 +11405,14 @@ impl RefundContract {
                 if pos != last {
                     // Swap with last
                     let last_key = EligibilityKey::MerchantCustomerIndex(merchant.clone(), last);
-                    let last_addr: Address = env.storage().instance().get(&last_key).unwrap();
-                    env.storage().instance().set(
-                        &EligibilityKey::MerchantCustomerIndex(merchant.clone(), pos),
-                        &last_addr,
-                    );
+                    if let Some(last_addr) =
+                        env.storage().instance().get::<_, Address>(&last_key)
+                    {
+                        env.storage().instance().set(
+                            &EligibilityKey::MerchantCustomerIndex(merchant.clone(), pos),
+                            &last_addr,
+                        );
+                    }
                 }
                 // Remove the last slot
                 env.storage()
@@ -11724,7 +11792,10 @@ impl RefundContract {
         let mut panel = Vec::new(&env);
         for i in 0..config.panel_size {
             let idx = ((config.rotation_index + i) % total) as u32;
-            panel.push_back(arbitrators.get(idx).unwrap());
+            match arbitrators.get(idx) {
+                Some(arbitrator) => panel.push_back(arbitrator),
+                None => return Err(Error::Ext(ExtError::ArbitratorNotFound)),
+            }
         }
 
         config.rotation_index = (config.rotation_index + config.panel_size) % total;
@@ -11775,7 +11846,9 @@ impl RefundContract {
         let mut result = Vec::new(&env);
         for i in 0..n {
             let idx = ((config.rotation_index + i) % total) as u32;
-            result.push_back(arbitrators.get(idx).unwrap());
+            if let Some(arbitrator) = arbitrators.get(idx) {
+                result.push_back(arbitrator);
+            }
         }
         result
     }
@@ -11882,7 +11955,7 @@ impl RefundContract {
         env.storage()
             .instance()
             .set(&DataKey::Refund(refund_id), &refund);
-        Self::add_to_status_index(&env, RefundStatus::Rejected, refund_id);
+        Self::add_to_status_index(&env, RefundStatus::Rejected, refund_id)?;
         Self::release_payment_refund_usage(&env, refund.payment_id, refund.amount);
 
         (RefundDeniedEvent {

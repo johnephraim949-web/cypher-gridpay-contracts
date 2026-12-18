@@ -499,3 +499,15 @@ fn test_poke_without_bounty_config_fails() {
     let result = client.try_poke_stale_escrow(&escrow_id, &keeper);
     assert!(result.is_err());
 }
+
+#[test]
+fn test_initialize_twice_returns_already_initialized() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, admin, _customer, _merchant, _token) = setup(&env);
+
+    assert_eq!(
+        client.try_initialize(&admin),
+        Err(Ok(Error::Basic(BasicError::AlreadyInitialized)))
+    );
+}

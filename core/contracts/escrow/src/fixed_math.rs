@@ -8,7 +8,8 @@
 //! - `mul_div_floor` for outflows: user payouts, rebates, forwarded amounts.
 //!
 //! This file is the single source for all three contracts; `payment` and `refund`
-//! include it via `#[path]`.
+//! include it via `#[path]`. Only checked variants exist: callers must
+//! propagate `ArithmeticOverflow` as a typed contract error.
 #![allow(dead_code)]
 
 use soroban_sdk::{Env, U256};
@@ -18,6 +19,7 @@ use soroban_sdk::{Env, U256};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ArithmeticOverflow;
 
+#[cfg_attr(not(test), deny(clippy::panic, clippy::unwrap_used, clippy::expect_used))]
 fn mul_div(
     env: &Env,
     a: i128,
@@ -43,6 +45,7 @@ fn mul_div(
 }
 
 /// `floor(a * b / denominator)` with a 256-bit intermediate product.
+#[cfg_attr(not(test), deny(clippy::panic, clippy::unwrap_used, clippy::expect_used))]
 pub fn mul_div_floor(
     env: &Env,
     a: i128,
@@ -53,6 +56,7 @@ pub fn mul_div_floor(
 }
 
 /// `ceil(a * b / denominator)` with a 256-bit intermediate product.
+#[cfg_attr(not(test), deny(clippy::panic, clippy::unwrap_used, clippy::expect_used))]
 pub fn mul_div_ceil(
     env: &Env,
     a: i128,
@@ -60,23 +64,6 @@ pub fn mul_div_ceil(
     denominator: i128,
 ) -> Result<i128, ArithmeticOverflow> {
     mul_div(env, a, b, denominator, true)
-}
-
-/// Floor variant that aborts the invocation on overflow (matches the previous
-/// `overflow-checks = true` panic behaviour of raw `i128` math).
-pub fn mul_div_floor_or_panic(env: &Env, a: i128, b: i128, denominator: i128) -> i128 {
-    match mul_div_floor(env, a, b, denominator) {
-        Ok(v) => v,
-        Err(_) => panic!("arithmetic overflow"),
-    }
-}
-
-/// Ceil variant that aborts the invocation on overflow.
-pub fn mul_div_ceil_or_panic(env: &Env, a: i128, b: i128, denominator: i128) -> i128 {
-    match mul_div_ceil(env, a, b, denominator) {
-        Ok(v) => v,
-        Err(_) => panic!("arithmetic overflow"),
-    }
 }
 
 #[cfg(test)]
