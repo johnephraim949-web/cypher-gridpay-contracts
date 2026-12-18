@@ -1005,6 +1005,16 @@
                           "output":  "Result\u003c(), Error\u003e"
                       },
                       {
+                          "name": "estimate_batch_release",
+                          "inputs": [
+                              {
+                                  "name": "escrow_ids",
+                                  "type": "Vec<u64>"
+                              }
+                          ],
+                          "output": "BatchReleaseResult"
+                      },
+                      {
                           "name":  "evaluate_and_release",
                           "inputs":  [
                                          {

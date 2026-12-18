@@ -25,6 +25,19 @@ fn request_refund_for_merchant(
     )
 }
 
+
+/// Registers a stellar asset and funds the refund contract's payout pool,
+/// so `process_refund` transfers have a real token balance to draw on.
+fn funded_token(env: &Env, contract_id: &Address) -> Address {
+    env.mock_all_auths();
+    let token_admin = Address::generate(env);
+    let token = env
+        .register_stellar_asset_contract_v2(token_admin)
+        .address();
+    token::StellarAssetClient::new(env, &token).mint(contract_id, &1_000_000);
+    token
+}
+
 fn disable_fraud_checks(client: &RefundContractClient<'_>, admin: &Address) {
     client.set_fraud_config(
         admin,
@@ -47,7 +60,7 @@ fn test_get_merchant_refunds_paginates_in_merchant_order() {
     let merchant_a = Address::generate(&env);
     let merchant_b = Address::generate(&env);
     let customer = Address::generate(&env);
-    let token = Address::generate(&env);
+    let token = funded_token(&env, &contract_id);
 
     env.mock_all_auths();
     disable_fraud_checks(&client, &admin);
@@ -92,7 +105,7 @@ fn test_get_merchant_refunds_by_status_filters_matches_and_offset() {
     let merchant_a = Address::generate(&env);
     let merchant_b = Address::generate(&env);
     let customer = Address::generate(&env);
-    let token = Address::generate(&env);
+    let token = funded_token(&env, &contract_id);
 
     env.mock_all_auths();
     disable_fraud_checks(&client, &admin);
@@ -171,7 +184,7 @@ fn test_get_merchant_pending_refunds_returns_only_requested() {
     let merchant_a = Address::generate(&env);
     let merchant_b = Address::generate(&env);
     let customer = Address::generate(&env);
-    let token = Address::generate(&env);
+    let token = funded_token(&env, &contract_id);
 
     env.mock_all_auths();
     disable_fraud_checks(&client, &admin);
@@ -207,7 +220,7 @@ fn test_get_merchant_refund_summary_counts_current_statuses_and_amounts() {
     let merchant = Address::generate(&env);
     let empty_merchant = Address::generate(&env);
     let customer = Address::generate(&env);
-    let token = Address::generate(&env);
+    let token = funded_token(&env, &contract_id);
 
     env.mock_all_auths();
     disable_fraud_checks(&client, &admin);
@@ -253,7 +266,7 @@ fn test_merchant_quota_enforced_across_multiple_approvals() {
 
     let merchant = Address::generate(&env);
     let customer = Address::generate(&env);
-    let token = Address::generate(&env);
+    let token = funded_token(&env, &contract_id);
 
     env.mock_all_auths();
     disable_fraud_checks(&client, &admin);
@@ -291,7 +304,7 @@ fn test_merchant_quota_enforced_within_approval_batch() {
 
     let merchant = Address::generate(&env);
     let customer = Address::generate(&env);
-    let token = Address::generate(&env);
+    let token = funded_token(&env, &contract_id);
 
     env.mock_all_auths();
     disable_fraud_checks(&client, &admin);
@@ -332,7 +345,7 @@ fn test_upheld_appeal_is_not_blocked_by_quota_but_counts_toward_it() {
 
     let merchant = Address::generate(&env);
     let customer = Address::generate(&env);
-    let token = crate::test_funded_token(&env, &contract_id);
+    let token = funded_token(&env, &contract_id);
 
     env.mock_all_auths();
     disable_fraud_checks(&client, &admin);

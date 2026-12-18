@@ -41,6 +41,12 @@ Each error entry carries a structured remediation `action` identifier. The `Tran
 | 124 | InvalidInterval | Validation | No | `InvalidInterval` raised by the Payment contract. | Inspect the Payment contract state and retry with valid inputs; never bypass authorization or security checks. |
 | 125 | InvalidBps | Validation | No | `InvalidBps` raised by the Payment contract. | Inspect the Payment contract state and retry with valid inputs; never bypass authorization or security checks. |
 | 126 | SchemaAlreadyAtTarget | General | No | `SchemaAlreadyAtTarget` raised by the Payment contract. | Inspect the Payment contract state and retry with valid inputs; never bypass authorization or security checks. |
+| 127 | SchemaMigrationFailed | General | No | `SchemaMigrationFailed` raised by the Payment contract. | Inspect the Payment contract state and retry with valid inputs; never bypass authorization or security checks. |
+| 128 | PiiDetected | General | No | `PiiDetected` raised by the Payment contract. | Inspect the Payment contract state and retry with valid inputs; never bypass authorization or security checks. |
+| 129 | ReentrantCallDetected | General | No | `ReentrantCallDetected` raised by the Payment contract. | Inspect the Payment contract state and retry with valid inputs; never bypass authorization or security checks. |
+| 130 | InvalidMigrationBatch | Validation | No | `InvalidMigrationBatch` raised by the Payment contract. | Inspect the Payment contract state and retry with valid inputs; never bypass authorization or security checks. |
+| 131 | MigrationInProgress | General | No | `MigrationInProgress` raised by the Payment contract. | Inspect the Payment contract state and retry with valid inputs; never bypass authorization or security checks. |
+| 132 | DailyTierLimitExceeded | Rate Limiting | No | `DailyTierLimitExceeded` raised by the Payment contract. | Inspect the Payment contract state and retry with valid inputs; never bypass authorization or security checks. |
 | Code | Name | Message | Resolution | Action |
 |------|------|---------|------------|--------|
 | 100 | Unauthorized | Admin authentication required | Ensure the caller is a registered admin | `connect_admin_wallet` |

@@ -1,12 +1,11 @@
-// Core types and data structures for the payment contract
+//! Domain types for the payment contract.
+//!
+//! These are the authoritative `#[contracttype]` definitions; `lib.rs`
+//! re-exports them so existing `crate::Payment` (etc.) paths, the contract
+//! spec/XDR layout, and downstream bindings are unchanged. Storage keys
+//! (`DataKey` and friends) stay in `lib.rs`/`storage.rs`.
 
 use soroban_sdk::{contracttype, Address, Bytes, BytesN, String, Symbol, Vec};
-
-use crate::storage::MerchantDataKey;
-
-// ============================================================================
-// ENUMS
-// ============================================================================
 
 #[derive(Clone, Debug, PartialEq)]
 #[contracttype]
@@ -27,7 +26,17 @@ pub enum PayoutFrequency {
     Monthly,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone)]
+#[contracttype]
+pub struct PayoutSchedule {
+    pub merchant: Address,
+    pub token: Address,
+    pub frequency: PayoutFrequency,
+    pub next_payout_at: u64,
+    pub accumulated: i128,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 #[contracttype]
 pub enum PaymentStatus {
     Pending,
@@ -35,6 +44,20 @@ pub enum PaymentStatus {
     Refunded,
     PartialRefunded,
     Cancelled,
+}
+
+/// Lifecycle status of a pre-authorization hold (#426).
+#[derive(Clone, Debug, PartialEq)]
+#[contracttype]
+pub enum PreAuthStatus {
+    /// Funds are locked in the contract awaiting capture or void.
+    Authorized,
+    /// A partial or full capture has been settled; remainder refunded.
+    Captured,
+    /// The hold was voided and all locked funds returned to the customer.
+    Voided,
+    /// The hold expired without capture; funds released back to the customer.
+    Expired,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -65,71 +88,6 @@ pub enum PriceComparison {
     EqualTo,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[contracttype]
-pub enum MerchantVerificationLevel {
-    Unverified,
-    Basic,
-    Standard,
-    Premium,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-#[contracttype]
-pub enum ActionType {
-    ReleaseEscrow,
-    ResolveDispute,
-    CompletePayment,
-    RefundPayment,
-    AddAdmin,
-    RemoveAdmin,
-    UpdateRequiredSignatures,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[contracttype]
-pub enum FeeTier {
-    Standard,
-    Premium,    // >= configured premium volume
-    Enterprise, // >= configured enterprise volume
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-#[contracttype]
-pub struct RebatePool {
-    pub pool_id: u64,
-    pub sponsor: Address,
-    pub token: Address,
-    pub merkle_root: BytesN<32>,
-    pub total_funded: i128,
-    pub total_claimed: i128,
-    pub expires_at: u64,
-pub enum RoundingMode {
-    RoundUpToUnit(i128),
-    FixedBps(u32),
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-#[contracttype]
-pub struct RoundingAddonConfig {
-    pub beneficiary: Address,
-    pub mode: RoundingMode,
-    pub max_addon_amount: i128,
-    pub enabled: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[contracttype]
-pub enum TokenLifecycleStatus {
-    Active,
-    DrainOnly,
-    Removed,
-}
-
-// ============================================================================
-// TRIAL AND PAUSE DATA
-// ============================================================================
-
 #[derive(Clone, Debug, PartialEq)]
 #[contracttype]
 pub struct SubscriptionTrialData {
@@ -154,10 +112,6 @@ pub struct SubscriptionPauseData {
     pub proration_enabled: bool,
 }
 
-// ============================================================================
-// SUBSCRIPTION TYPES
-// ============================================================================
-
 #[derive(Clone)]
 #[contracttype]
 pub struct Subscription {
@@ -181,70 +135,110 @@ pub struct Subscription {
     pub pause_data: SubscriptionPauseData,
 }
 
-#[derive(Clone)]
 #[contracttype]
-pub struct DunningConfig {
-    pub initial_backoff_seconds: u64,
-    pub max_retries: u32,
-}
-
-#[derive(Clone)]
-#[contracttype]
-pub struct DunningState {
-    pub subscription_id: u64,
-    pub retry_count: u32,
-    pub next_retry_at: u64,
-    pub backoff_seconds: u64,
-    pub max_retries: u32,
-    pub last_failed_at: u64,
-}
-
-// ============================================================================
-// PAYMENT TYPES
-// ============================================================================
-
-#[derive(Clone)]
-#[contracttype]
-pub struct Payment {
-    pub id: u64,
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PaymentChannel {
+    pub channel_id: u64,
     pub customer: Address,
     pub merchant: Address,
-    pub amount: i128,
     pub token: Address,
-    pub currency: Currency,
-    pub status: PaymentStatus,
-    pub created_at: u64,
+    pub deposited: i128,
+    pub settled: i128,
+    pub settled_nonce: u64,
+    pub open: bool,
     pub expires_at: u64,
-    pub metadata: String,
-    pub notes: String,
-    pub refunded_amount: i128,
+    pub customer_pk: BytesN<32>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 #[contracttype]
-pub struct PartialPaymentRecord {
-    pub payment_id: u64,
-    pub installment_number: u32,
-    pub amount_paid: i128,
-    pub total_amount: i128,
-    pub remaining: i128,
-    pub paid_at: u64,
-    pub payer: Address,
-}
-
-#[derive(Clone)]
-#[contracttype]
-pub struct PayoutSchedule {
+pub struct StreamingPaymentChannel {
+    pub channel_id: u64,
+    pub customer: Address,
     pub merchant: Address,
     pub token: Address,
-    pub frequency: PayoutFrequency,
-    pub next_payout_at: u64,
-    pub accumulated: i128,
+    pub deposited: i128,
+    pub claimed: i128,
+    pub flow_rate_per_sec: i128,
+    pub start_ts: u64,
+    pub stop_ts: u64,
+    pub open: bool,
 }
 
-// ============================================================================
-// RATE LIMITING AND VERIFICATION
-// ============================================================================
+#[derive(Clone)]
+#[contracttype]
+pub struct MeteredSubscription {
+    pub subscription_id: u64,
+    pub merchant: Address,
+    pub customer: Address,
+    pub token: Address,
+    pub price_per_unit: i128,
+    pub unit_name: String,
+    pub accumulated_units: u64,
+    pub billing_cap: Option<i128>,
+    pub last_reset_at: u64,
+    pub max_units_per_period: Option<u64>,
+    /// TOU-accrued cost for the current cycle; 0 when no tariff is attached.
+    pub accumulated_cost: i128,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[contracttype]
+pub struct StorefrontConfig {
+    pub storefront_id: Symbol,
+    pub parent_merchant: Address,
+    pub payout_destination: Address,
+    pub active: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[contracttype]
+pub struct StorefrontPaymentRoute {
+    pub parent_merchant: Address,
+    pub storefront_id: Symbol,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[contracttype]
+pub struct TariffBand {
+    pub start_minute_utc: u32,
+    pub end_minute_utc: u32,
+    pub rate_per_unit: i128,
+    pub weekend_discount_bps: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[contracttype]
+pub struct TariffSchedule {
+    pub schedule_id: u64,
+    pub bands: Vec<TariffBand>,
+    pub effective_from: u64,
+    pub active: bool,
+}
+
+#[derive(Clone)]
+#[contracttype]
+pub struct SplitRecipient {
+    pub address: Address,
+    pub share_bps: u32,
+}
+
+#[derive(Clone)]
+#[contracttype]
+pub struct PaymentSplitConfig {
+    pub payment_id: u64,
+    pub recipients: Vec<SplitRecipient>,
+    pub executed: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[contracttype]
+pub struct PaymentForwardConfig {
+    pub merchant: Address,
+    pub forward_to: Address,
+    pub forward_bps: u32,
+    pub active: bool,
+}
 
 #[derive(Clone)]
 #[contracttype]
@@ -279,15 +273,123 @@ pub struct MerchantRateLimit {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[contracttype]
+pub enum MerchantVerificationLevel {
+    Unverified,
+    Basic,
+    Standard,
+    Premium,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[contracttype]
 pub struct VerificationTierLimits {
     pub level: MerchantVerificationLevel,
     pub tx_per_period: u32,
     pub volume_limit: i128,
 }
 
-// ============================================================================
-// ESCROW AND CONDITIONAL PAYMENTS
-// ============================================================================
+#[derive(Clone)]
+#[contracttype]
+pub struct DunningConfig {
+    pub initial_backoff_seconds: u64,
+    pub max_retries: u32,
+}
+
+#[derive(Clone)]
+#[contracttype]
+pub struct DunningState {
+    pub subscription_id: u64,
+    pub retry_count: u32,
+    pub next_retry_at: u64,
+    pub backoff_seconds: u64,
+    pub max_retries: u32,
+    pub last_failed_at: u64,
+}
+
+#[derive(Clone)]
+#[contracttype]
+pub struct PartialPaymentRecord {
+    pub payment_id: u64,
+    pub installment_number: u32,
+    pub amount_paid: i128,
+    pub total_amount: i128,
+    pub remaining: i128,
+    pub paid_at: u64,
+    pub payer: Address,
+}
+
+#[derive(Clone)]
+#[contracttype]
+pub struct Payment {
+    pub id: u64,
+    pub customer: Address,
+    pub merchant: Address,
+    pub amount: i128,
+    pub token: Address,
+    pub currency: Currency,
+    pub status: PaymentStatus,
+    pub created_at: u64,
+    pub expires_at: u64,
+    pub metadata: String,
+    pub notes: String,
+    pub refunded_amount: i128,
+}
+
+/// Pre-authorization hold record (#426).
+///
+/// Reserves `max_amount` of the customer's tokens inside the contract. A
+/// later `capture_payment` settles only the consumed `captured_amount` (net of
+/// protocol fee) and atomically refunds the remainder. `void_authorization`
+/// releases the full hold.
+#[derive(Clone)]
+#[contracttype]
+pub struct PreAuthPayment {
+    /// Unique identifier returned by `authorize_payment`.
+    pub auth_id: u64,
+    /// The customer whose tokens are locked.
+    pub customer: Address,
+    /// The merchant authorised to capture from the hold.
+    pub merchant: Address,
+    /// The token whose `max_amount` was locked.
+    pub token: Address,
+    /// Maximum amount reserved upfront.
+    pub max_amount: i128,
+    /// Amount actually captured (0 until `capture_payment` runs).
+    pub captured_amount: i128,
+    /// Protocol fee charged on `captured_amount` only, never `max_amount`.
+    pub fee_amount: i128,
+    /// Ledger timestamp after which the hold may be expired/reclaimed.
+    pub expires_at: u64,
+    /// Ledger timestamp the hold was created.
+    pub created_at: u64,
+    /// Current lifecycle state.
+    pub status: PreAuthStatus,
+    /// Arbitrary merchant/customer reference string.
+    pub metadata: String,
+}
+
+#[derive(Clone)]
+#[contracttype]
+pub struct EphemeralInvoiceRoute {
+    pub ephemeral_invoice_commitment: BytesN<32>,
+}
+
+/// Issue #70: primitive-only cross-contract verification result consumed by the
+/// refund contract. Deliberately contains no `PaymentStatus` or `Payment` field
+/// so a schema change on this side cannot break decoding on the other side.
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[contracttype]
+pub struct PaymentVerification {
+    /// `false` when the payment contract is paused and therefore cannot vouch
+    /// for any state. Callers must treat this as a hard failure.
+    pub payment_contract_available: bool,
+    /// The payment ID resolves to a stored payment.
+    pub exists: bool,
+    /// The stored payment's status is `Completed`.
+    pub is_completed: bool,
+    /// The stored payment belongs to the queried customer.
+    pub owned_by_customer: bool,
+}
 
 #[derive(Clone)]
 #[contracttype]
@@ -343,10 +445,6 @@ pub struct ScheduledPayment {
     pub cancelled: bool,
 }
 
-// ============================================================================
-// ORACLE AND CONFIGURATION
-// ============================================================================
-
 #[derive(Clone)]
 #[contracttype]
 pub struct OracleRateConfig {
@@ -357,6 +455,7 @@ pub struct OracleRateConfig {
     pub enabled: bool,
 }
 
+// Dynamic fee calculation structures (#124)
 #[derive(Clone)]
 #[contracttype]
 pub struct RiskFeeConfig {
@@ -369,17 +468,6 @@ pub struct RiskFeeConfig {
 
 #[derive(Clone)]
 #[contracttype]
-pub struct FinalityConfig {
-    pub settlement_delay_seconds: u64,
-    pub active: bool,
-}
-
-// ============================================================================
-// ANALYTICS
-// ============================================================================
-
-#[derive(Clone)]
-#[contracttype]
 pub struct AnalyticsBucket {
     pub bucket_start: u64,
     pub bucket_end: u64,
@@ -388,58 +476,6 @@ pub struct AnalyticsBucket {
     pub total_refunds: i128,
     pub failed_count: u64,
 }
-
-#[derive(Clone)]
-#[contracttype]
-pub struct PaymentAnalytics {
-    pub total_payments: u64,
-    pub total_volume: i128,
-    pub average_payment: i128,
-    pub failed_payments: u64,
-}
-
-#[derive(Clone)]
-#[contracttype]
-pub struct MerchantAnalytics {
-    pub merchant: Address,
-    pub total_revenue: i128,
-    pub payment_count: u64,
-    pub avg_payment_amount: i128,
-}
-
-#[derive(Clone)]
-#[contracttype]
-pub struct CustomerAnalytics {
-    pub customer: Address,
-    pub total_spent: i128,
-    pub payment_count: u64,
-    pub avg_payment_amount: i128,
-}
-
-// ============================================================================
-// PAUSE STATE
-// ============================================================================
-
-#[derive(Clone)]
-#[contracttype]
-pub struct PauseState {
-    pub contract_paused: bool,
-    pub paused_at: u64,
-    pub paused_functions: Vec<String>,
-}
-
-#[derive(Clone)]
-#[contracttype]
-pub struct PauseHistory {
-    pub paused_at: u64,
-    pub paused_until: u64,
-    pub paused_functions: Vec<String>,
-    pub reason: String,
-}
-
-// ============================================================================
-// LOYALTY AND DISCOUNTS
-// ============================================================================
 
 #[derive(Clone, Debug, PartialEq)]
 #[contracttype]
@@ -459,21 +495,17 @@ pub struct CustomerLoyaltyBalance {
     pub expires_at: u64,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 #[contracttype]
-pub struct CustomerSpendLimit {
-    pub customer: Address,
-    pub daily_limit: i128,
-    pub monthly_limit: i128,
-    pub daily_spent: i128,
-    pub monthly_spent: i128,
-    pub daily_reset_at: u64,
-    pub monthly_reset_at: u64,
+pub enum ActionType {
+    ReleaseEscrow,
+    ResolveDispute,
+    CompletePayment,
+    RefundPayment,
+    AddAdmin,
+    RemoveAdmin,
+    UpdateRequiredSignatures,
 }
-
-// ============================================================================
-// MULTISIG AND PROPOSALS
-// ============================================================================
 
 #[derive(Clone)]
 #[contracttype]
@@ -511,10 +543,6 @@ pub struct LargePaymentProposal {
     pub executed: bool,
 }
 
-// ============================================================================
-// BATCH OPERATIONS
-// ============================================================================
-
 #[derive(Clone)]
 #[contracttype]
 pub struct BatchPaymentEntry {
@@ -535,9 +563,37 @@ pub struct BatchResult {
     pub error_code: Option<u32>,
 }
 
-// ============================================================================
-// FEES
-// ============================================================================
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[contracttype]
+pub enum FeeTier {
+    Standard,
+    Premium,    // >= configured premium volume
+    Enterprise, // >= configured enterprise volume
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[contracttype]
+pub enum TokenLifecycleStatus {
+    Active,
+    DrainOnly,
+    Removed,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[contracttype]
+pub enum RoundingMode {
+    RoundUpToUnit(i128),
+    FixedBps(u32),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[contracttype]
+pub struct RoundingAddonConfig {
+    pub beneficiary: Address,
+    pub mode: RoundingMode,
+    pub max_addon_amount: i128,
+    pub enabled: bool,
+}
 
 #[derive(Clone)]
 #[contracttype]
@@ -583,6 +639,18 @@ pub struct FeeWaiver {
     pub granted_by: Address,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[contracttype]
+pub struct RebatePool {
+    pub pool_id: u64,
+    pub sponsor: Address,
+    pub token: Address,
+    pub merkle_root: BytesN<32>,
+    pub total_funded: i128,
+    pub total_claimed: i128,
+    pub expires_at: u64,
+}
+
 #[derive(Clone)]
 #[contracttype]
 pub struct FeeRebateConfig {
@@ -601,9 +669,113 @@ pub struct MerchantRebateAccrual {
     pub period_volume: i128,
 }
 
-// ============================================================================
-// PREPAID VAULTS
-// ============================================================================
+#[derive(Clone)]
+#[contracttype]
+pub struct PaymentMetadata {
+    pub payment_id: u64,
+    pub content_ref: String,      // IPFS CID or similar
+    pub content_hash: BytesN<32>, // SHA-256 of plaintext for verification
+    pub encrypted: bool,
+    pub updated_at: u64,
+    pub version: u32,
+}
+
+#[derive(Clone)]
+#[contracttype]
+pub struct PaymentMemo {
+    pub payment_id: u64,
+    pub memo_ref: String,      // Reference to memo content (IPFS CID, URL, etc.)
+    pub memo_hash: BytesN<32>, // SHA-256 hash of memo plaintext (immutable)
+    pub reference_hash: BytesN<32>, // Hash linking memo to payment (for integrity)
+    pub created_at: u64,
+    pub updated_at: u64,
+    pub version: u32,
+    pub created_by: Address,
+}
+
+#[derive(Clone)]
+#[contracttype]
+pub struct PaymentAnalytics {
+    pub total_payments_created: u64,
+    pub total_payments_completed: u64,
+    pub total_payments_cancelled: u64,
+    pub total_payments_refunded: u64,
+    pub total_volume: i128,
+    pub total_refunded_volume: i128,
+    pub unique_customers: u64,
+    pub unique_merchants: u64,
+}
+
+#[derive(Clone)]
+#[contracttype]
+pub struct NetPosition {
+    pub party_a: Address,
+    pub party_b: Address,
+    /// Net amount: positive = party_a owes party_b, negative = party_b owes party_a.
+    pub net_amount: i128,
+    /// Token used for settlement.
+    pub token: Address,
+    /// Timestamp of last position update.
+    pub last_updated: u64,
+    /// Timestamp of the current netting window start.
+    pub window_start: u64,
+}
+
+#[derive(Clone)]
+#[contracttype]
+pub struct MerchantAnalytics {
+    pub total_payments: u64,
+    pub total_volume: i128,
+    pub total_completed: u64,
+    pub total_cancelled: u64,
+    pub total_refunded: u64,
+    pub total_refunded_volume: i128,
+}
+
+#[derive(Clone)]
+#[contracttype]
+pub struct CustomerAnalytics {
+    pub total_payments: u64,
+    pub total_volume: i128,
+    pub total_refunds: i128,
+    pub avg_transaction_size: i128,
+    pub peak_hour: u32,
+    pub top_merchant: Option<Address>,
+    pub top_merchant_volume: i128,
+    pub first_payment_at: u64,
+    pub last_payment_at: u64,
+}
+
+#[derive(Clone)]
+#[contracttype]
+pub struct PauseState {
+    pub globally_paused: bool,
+    pub paused_functions: Vec<String>,
+    pub paused_at: u64,
+    pub paused_by: Address,
+    pub pause_reason: String,
+}
+
+#[derive(Clone)]
+#[contracttype]
+pub struct PauseHistory {
+    pub index: u64,
+    pub function_name: String,
+    pub paused: bool,
+    pub changed_by: Address,
+    pub changed_at: u64,
+    pub reason: String,
+}
+
+#[contracttype]
+#[derive(Clone)]
+pub struct FeeSweepRecord {
+    pub sweep_id: u64,
+    pub amount: i128,
+    pub token: Address,
+    pub recipient: Address,
+    pub swept_at: u64,
+}
 
 #[derive(Clone, Debug, PartialEq)]
 #[contracttype]
@@ -617,116 +789,70 @@ pub struct PrepaidVault {
     pub transferable: bool,
 }
 
-// ============================================================================
-// PAYMENT CHANNEL AND SPLITS
-// ============================================================================
-
-#[derive(Clone, Debug, Eq, PartialEq)]
 #[contracttype]
-pub struct PaymentChannel {
-    pub channel_id: u64,
+#[derive(Clone)]
+pub struct CustomerSpendLimit {
     pub customer: Address,
-    pub merchant: Address,
-    pub token: Address,
-    pub deposited: i128,
-    pub settled: i128,
-    pub settled_nonce: u64,
-    pub open: bool,
-    pub expires_at: u64,
-    pub customer_pk: BytesN<32>,
+    pub limit_amount: i128,
+    pub period_seconds: u64,
+    pub used: i128,
+    pub period_start: u64,
 }
 
-#[derive(Clone)]
 #[contracttype]
-pub struct SplitRecipient {
-    pub address: Address,
-    pub share_bps: u32,
-}
-
 #[derive(Clone)]
-#[contracttype]
-pub struct PaymentSplitConfig {
-    pub payment_id: u64,
-    pub recipients: Vec<SplitRecipient>,
-    pub executed: bool,
-}
-
-#[derive(Clone)]
-#[contracttype]
-pub struct FeeSweepRecord {
-    pub sweep_id: u64,
-    pub token: Address,
-    pub amount: i128,
-    pub recipient: Address,
-    pub swept_at: u64,
-}
-
-// ============================================================================
-// METERED SUBSCRIPTIONS
-// ============================================================================
-
-#[derive(Clone)]
-#[contracttype]
-pub struct MeteredSubscription {
-    pub subscription_id: u64,
-    pub merchant: Address,
-    pub customer: Address,
-    pub token: Address,
-    pub price_per_unit: i128,
-    pub unit_name: String,
-    pub accumulated_units: u64,
-    pub billing_cap: Option<i128>,
-    pub last_reset_at: u64,
-    pub max_units_per_period: Option<u64>,
-    /// Accrued cost of TOU-priced usage in the current billing cycle.
-    pub accumulated_cost: i128,
-}
-
-// ============================================================================
-// SUBSCRIPTION GROUPS
-// ============================================================================
-
-#[derive(Clone)]
-#[contracttype]
 pub struct SubscriptionGroup {
     pub group_id: u64,
-    pub merchant: Address,
-    pub created_at: u64,
-    pub member_count: u64,
-}
-
-// ============================================================================
-// PAYMENT FORWARDING AND ROUTING
-// ============================================================================
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[contracttype]
-pub struct PaymentForwardConfig {
-    pub merchant: Address,
-    pub forward_to: Address,
-    pub forward_bps: u32,
+    pub owner: Address,
+    pub subscription_ids: Vec<u64>,
+    pub discount_bps: u32,
     pub active: bool,
 }
 
+#[contracttype]
+#[derive(Clone)]
+pub struct FinalityConfig {
+    pub delay_seconds: u64,
+    pub min_amount_threshold: i128,
+    pub active: bool,
+}
+
+#[contracttype]
+#[derive(Clone)]
+pub struct PendingSettlement {
+    pub payment_id: u64,
+    pub merchant: Address,
+    pub amount: i128,
+    pub token: Address,
+    pub release_at: u64,
+}
+
+// Issue #118: Payment routing optimization
 #[derive(Clone)]
 #[contracttype]
 pub struct RouteOption {
-    pub from: Address,
-    pub to: Address,
-    pub priority: u32,
-    pub active: bool,
+    pub input_token: Address,
+    pub output_token: Address,
+    pub input_amount: i128,
+    pub output_amount: i128,
     pub fee_bps: u32,
+    pub effective_cost: i128,
 }
 
-// ============================================================================
-// INVOICING
-// ============================================================================
+// Issue #210: Payment tagging system
+#[derive(Clone)]
+#[contracttype]
+pub struct PaymentTagSet {
+    pub payment_id: u64,
+    pub tags: Vec<BytesN<32>>,
+}
 
+// Issue #205: Invoice-based payment with line items
 #[derive(Clone)]
 #[contracttype]
 pub struct LineItem {
-    pub description: String,
-    pub quantity: u64,
+    pub description_hash: BytesN<32>,
+    pub quantity: u32,
     pub unit_price: i128,
     pub amount: i128,
 }
@@ -743,68 +869,35 @@ pub struct PaymentInvoice {
     pub issued_at: u64,
 }
 
-// ============================================================================
-// PAYMENT METADATA AND MEMOS
-// ============================================================================
-
-#[derive(Clone)]
+/// Progress of a batched schema migration (`migrate_schema_step`). Records
+/// `next_record_id ..= target_max_id` are still to be migrated.
 #[contracttype]
-pub struct PaymentMetadata {
-    pub payment_id: u64,
-    pub key: String,
-    pub value: String,
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MigrationCursor {
+    pub from_version: u32,
+    pub to_version: u32,
+    pub next_record_id: u64,
+    pub target_max_id: u64,
+    pub records_migrated: u64,
+    pub completed: bool,
 }
 
-#[derive(Clone)]
+/// Read-only impact report produced by [`PaymentContract::dry_run_migrate_schema`].
+///
+/// The report lets admins estimate the cost and blast radius of a schema
+/// migration on mainnet or testnet without committing irreversible storage
+/// changes.
+#[derive(Clone, Debug, PartialEq)]
 #[contracttype]
-pub struct PaymentMemo {
-    pub payment_id: u64,
-    pub version: u32,
-    pub memo: String,
-    pub updated_at: u64,
+pub struct MigrationReport {
+    /// Schema version recorded before the migration.
+    pub current_version: u32,
+    /// Schema version the migration would move storage to.
+    pub target_version: u32,
+    /// Number of stored records that would be converted by the migration.
+    pub converted_records: u64,
+    /// Estimated gas, in instructions, the migration would consume.
+    pub gas_estimate: u64,
+    /// Always `true` for dry-run reports, distinguishing them from real runs.
+    pub dry_run: bool,
 }
-
-// ============================================================================
-// PLACEHOLDER STRUCT FOR CONTRACT MARKER
-// ============================================================================
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[contracttype]
-pub struct StorefrontConfig {
-    pub storefront_id: Symbol,
-    pub parent_merchant: Address,
-    pub payout_destination: Address,
-    pub active: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[contracttype]
-pub struct StorefrontPaymentRoute {
-    pub parent_merchant: Address,
-    pub storefront_id: Symbol,
-}
-
-// ============================================================================
-// TIME-OF-USE TARIFFS
-// ============================================================================
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[contracttype]
-pub struct TariffBand {
-    pub start_minute_utc: u32,
-    pub end_minute_utc: u32,
-    pub rate_per_unit: i128,
-    pub weekend_discount_bps: u32,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[contracttype]
-pub struct TariffSchedule {
-    pub schedule_id: u64,
-    pub bands: Vec<TariffBand>,
-    pub effective_from: u64,
-    pub active: bool,
-}
-
-#[derive(Clone)]
-pub struct PaymentContract;
