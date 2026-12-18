@@ -52,7 +52,11 @@ impl EscrowContract {
             .map_err(|_| Error::Basic(BasicError::ReentrantCallDetected))?;
         client.require_auth();
         Self::require_not_paused(&env, "create_retainer_escrow")?;
-        if total_deposited <= 0 || max_draw_per_period <= 0 || period_seconds == 0 {
+        if total_deposited <= 0
+            || max_draw_per_period <= 0
+            || max_draw_per_period > total_deposited
+            || period_seconds == 0
+        {
             return Err(Error::Escrow(EscrowError::InvalidRetainerTerms));
         }
         storage::extend_instance(&env);
@@ -176,6 +180,7 @@ impl EscrowContract {
         .publish(&env);
         Ok(())
     }
+
 
     /// Schedules the cutoff once. A zero notice allows immediate withdrawal.
     pub fn terminate_retainer_escrow(

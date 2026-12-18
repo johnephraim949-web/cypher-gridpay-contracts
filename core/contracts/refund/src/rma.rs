@@ -1,4 +1,5 @@
 use super::*;
+use soroban_sdk::xdr::ToXdr;
 
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -71,6 +72,17 @@ impl RefundContract {
         if env.ledger().timestamp() > rma.return_deadline || rma.tracking_commitment.is_some() {
             return Err(Error::Core(CoreError::InvalidStatus));
         }
+        // A carrier tracking commitment is single-use across all refunds:
+        // replaying one parcel's tracking against a second refund is fraud,
+        // not a second return.
+        let used_key = (
+            Symbol::new(&env, "rma_tracking_used"),
+            tracking_commitment.clone(),
+        );
+        if env.storage().instance().has(&used_key) {
+            return Err(Error::Core(CoreError::InvalidStatus));
+        }
+        env.storage().instance().set(&used_key, &refund_id);
         rma.tracking_commitment = Some(tracking_commitment);
         env.storage()
             .instance()
@@ -90,8 +102,23 @@ impl RefundContract {
             return Err(Error::Core(CoreError::Unauthorized));
         }
         let now = env.ledger().timestamp();
-        if rma.tracking_commitment.is_none() || now > rma.return_deadline {
+        let Some(tracking_commitment) = rma.tracking_commitment.clone() else {
             return Err(Error::Core(CoreError::InvalidStatus));
+        };
+        if now > rma.return_deadline {
+            return Err(Error::Core(CoreError::InvalidStatus));
+        }
+        // The attestation hash is bound to this refund, the registered
+        // carrier, and the submitted tracking commitment:
+        //   sha256(xdr(refund_id) || xdr(carrier_oracle)
+        //          || xdr(tracking_commitment))
+        // An attestation minted for another refund or carrier, or over a
+        // different parcel, does not verify here.
+        let mut preimage = refund_id.to_xdr(&env);
+        preimage.append(&rma.carrier_oracle.clone().to_xdr(&env));
+        preimage.append(&tracking_commitment.to_xdr(&env));
+        if env.crypto().sha256(&preimage).to_bytes() != delivery_attestation_hash {
+            return Err(Error::Core(CoreError::Unauthorized));
         }
         rma.delivered = true;
         rma.delivered_at = Some(now);
