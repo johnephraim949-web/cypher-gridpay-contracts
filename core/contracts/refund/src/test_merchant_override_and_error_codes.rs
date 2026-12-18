@@ -171,16 +171,23 @@ fn test_auto_refund_blocked_by_merchant_override_flag() {
         &5000u32, // 50% refund
     );
 
-    // Now simulate merchant setting an override flag that prevents auto-refund
-    // (In actual implementation, this would be checked in the auto-refund logic)
-
-    // Since there's no explicit merchant override flag in current implementation,
-    // this test documents the missing feature
+    // Issue #567: the override defaults to off and the merchant can set it.
     let trigger = client.get_auto_refund_trigger(&trigger_id);
     assert_eq!(trigger.payment_id, payment_id);
+    assert!(!trigger.merchant_override_no_auto_refund);
 
-    // TODO: Add merchant_override_no_auto_refund field to AutoRefundTrigger
-    // and verify it prevents automatic execution
+    client.set_merchant_override_no_auto_refund(&merchant, &trigger_id, &true);
+    let trigger = client.get_auto_refund_trigger(&trigger_id);
+    assert!(trigger.merchant_override_no_auto_refund);
+
+    // Past the deadline the trigger fires, but the override routes the claim
+    // to manual review instead of paying out automatically.
+    env.ledger().with_mut(|li| {
+        li.timestamp += 1001;
+    });
+    assert!(!client.evaluate_auto_refund(&trigger_id));
+    assert_eq!(client.get_refund(&1u64).status, RefundStatus::Requested);
+    assert!(!client.get_auto_refund_trigger(&trigger_id).active);
 }
 
 /// Test 7: Merchant override prevents auto-refund on timeout
@@ -221,13 +228,17 @@ fn test_merchant_override_prevents_timeout_auto_refund() {
         li.timestamp = deadline + 100;
     });
 
-    // Currently, evaluate_auto_refund_trigger would execute
-    // This test documents that we need a merchant override check
     let trigger = client.get_auto_refund_trigger(&trigger_id);
     assert!(trigger.active);
 
-    // Expected behavior: if merchant has set override flag,
-    // evaluate_auto_refund_trigger should skip execution
+    // Issue #567: with the override set, evaluation past the deadline does
+    // not pay out; the claim lands in manual review at the full amount.
+    client.set_merchant_override_no_auto_refund(&merchant, &trigger_id, &true);
+    assert!(!client.evaluate_auto_refund(&trigger_id));
+    let refund = client.get_refund(&1u64);
+    assert_eq!(refund.status, RefundStatus::Requested);
+    assert_eq!(refund.amount, 10_000);
+    assert!(!client.get_auto_refund_trigger(&trigger_id).active);
 }
 
 /// Test 8: Auto-refund trigger becomes inactive once it has fired
@@ -259,8 +270,22 @@ fn test_merchant_override_flag_persistence() {
     let trigger_id =
         client.register_auto_refund_trigger(&merchant, &payment_id, &condition, &7500u32);
 
-    // There is no dedicated "deactivate" entry point; the only way a trigger
-    // becomes inactive today is by firing through `evaluate_auto_refund`.
+    // Issue #567: the override flag persists on the stored trigger and can
+    // be cleared again before the trigger fires.
+    client.set_merchant_override_no_auto_refund(&merchant, &trigger_id, &true);
+    assert!(
+        client
+            .get_auto_refund_trigger(&trigger_id)
+            .merchant_override_no_auto_refund
+    );
+    client.set_merchant_override_no_auto_refund(&merchant, &trigger_id, &false);
+    assert!(
+        !client
+            .get_auto_refund_trigger(&trigger_id)
+            .merchant_override_no_auto_refund
+    );
+
+    // With the override cleared, firing pays out automatically as before.
     env.ledger().with_mut(|li| {
         li.timestamp = deadline + 1;
     });
@@ -268,9 +293,6 @@ fn test_merchant_override_flag_persistence() {
 
     let trigger = client.get_auto_refund_trigger(&trigger_id);
     assert!(!trigger.active);
-
-    // Future enhancement: add an explicit merchant_override_flag field that
-    // lets a merchant deactivate a trigger without it having fired.
 }
 
 /// Test 9: Auto-refund with contract state condition respects merchant override
@@ -878,4 +900,60 @@ fn test_partial_consumption_refund_rejected_when_disallowed() {
         client.check_refund_eligibility(&merchant, &customer),
         EligibilityRule::Allow
     );
+}
+
+/// Issue #567: registering with the override preset routes to manual review,
+/// and only the payment's merchant may change the flag.
+#[test]
+fn test_register_with_override_and_merchant_only_setter() {
+    let env = Env::default();
+    let (client, admin) = setup(&env);
+    let merchant = Address::generate(&env);
+    let other_merchant = Address::generate(&env);
+    let customer = Address::generate(&env);
+    let token = Address::generate(&env);
+    let payment_id = 800u64;
+    let deadline = env.ledger().timestamp() + 1000;
+    env.mock_all_auths();
+    let payment_contract = install_mock_payment_contract(
+        &env,
+        &[sample_payment(
+            &env, payment_id, &merchant, &customer, &token,
+        )],
+    );
+    client.set_payment_contract_address(&admin, &payment_contract);
+
+    let condition = AutoRefundCondition::FulfillmentTimeout(FulfillmentTimeoutCondition {
+        fulfillment_deadline: deadline,
+    });
+    let trigger_id = client.register_auto_refund_trigger_with_override(
+        &merchant,
+        &payment_id,
+        &condition,
+        &5000u32,
+        &true,
+    );
+    assert!(
+        client
+            .get_auto_refund_trigger(&trigger_id)
+            .merchant_override_no_auto_refund
+    );
+
+    // A different merchant cannot clear the override.
+    assert!(client
+        .try_set_merchant_override_no_auto_refund(&other_merchant, &trigger_id, &false)
+        .is_err());
+    assert!(
+        client
+            .get_auto_refund_trigger(&trigger_id)
+            .merchant_override_no_auto_refund
+    );
+
+    env.ledger().with_mut(|li| {
+        li.timestamp = deadline + 1;
+    });
+    assert!(!client.evaluate_auto_refund(&trigger_id));
+    let refund = client.get_refund(&1u64);
+    assert_eq!(refund.status, RefundStatus::Requested);
+    assert_eq!(refund.amount, 5_000);
 }
