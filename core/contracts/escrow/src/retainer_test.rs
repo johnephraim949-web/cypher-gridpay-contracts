@@ -48,3 +48,9 @@ fn retainer_caps_rollover_and_notice() {
         assert_eq!(balance.balance(&address), 0);
     }
 }
+
+// Budget benchmark suite (issue #560). Registered from this existing
+// #[cfg(test)] module so the test-only suite does not require touching
+// the monolithic lib.rs; the suite itself lives in budget_bench.rs.
+#[path = "budget_bench.rs"]
+mod budget_bench;

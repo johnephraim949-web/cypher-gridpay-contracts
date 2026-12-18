@@ -21,7 +21,20 @@ Exit codes:
 Metric records (JSON array, or JSON Lines — auto-detected):
     {"contract": "payment", "entrypoint": "create_payment",
      "cpu_insns": 25123456, "mem_bytes": 9876543, "wasm_bytes": 23456,
-     "cpu_ceiling": 25000000, "mem_ceiling": 10000000}
+     "cpu_ceiling": 25000000, "mem_ceiling": 10000000,
+     "read_entries": 4, "write_entries": 3,
+     "read_bytes": 1200, "write_bytes": 900,
+     "read_entries_ceiling": 40, "write_entries_ceiling": 25,
+     "read_bytes_ceiling": 200000, "write_bytes_ceiling": 100000}
+
+Footprint fields (issues #558-#560) are optional for backward
+compatibility: baselines recorded before they existed parse with zeros,
+so their footprint deltas are reported as missing rather than as
+regressions, while current records are still checked against the
+Soroban Mainnet footprint caps (40 read / 25 write entries) and any
+per-entrypoint ceilings they carry. Records from the payment, escrow,
+and refund suites are matched by (contract, entrypoint), so all three
+contracts are tracked by the same gate.
 
 Each entrypoint is matched against the baseline by (contract, entrypoint) and
 deltas are computed for cpu_insns, mem_bytes, and wasm_bytes:
@@ -50,6 +63,10 @@ from typing import Optional
 DEFAULT_CPU_CAP = 100_000_000          # 100M CPU instructions / tx
 DEFAULT_MEM_CAP = 40 * 1024 * 1024     # 40 MiB / tx
 DEFAULT_WASM_CAP = 64 * 1024            # 64 KiB optimized contract budget
+DEFAULT_READ_ENTRIES_CAP = 40           # ledger footprint read entries / tx
+DEFAULT_WRITE_ENTRIES_CAP = 25          # ledger footprint write entries / tx
+DEFAULT_READ_BYTES_CAP = 200_000        # disk read bytes / tx (placeholder)
+DEFAULT_WRITE_BYTES_CAP = 100_000       # write bytes / tx (placeholder)
 
 WARN_PCT = 5
 FAIL_PCT = 15
@@ -72,6 +89,14 @@ class MetricRecord:
     wasm_bytes: int = 0
     cpu_ceiling: int = 0
     mem_ceiling: int = 0
+    read_entries: int = 0
+    write_entries: int = 0
+    read_bytes: int = 0
+    write_bytes: int = 0
+    read_entries_ceiling: int = 0
+    write_entries_ceiling: int = 0
+    read_bytes_ceiling: int = 0
+    write_bytes_ceiling: int = 0
 
 
 @dataclass
@@ -91,6 +116,11 @@ class Comparison:
     cpu_status: str = STATUS_OK
     mem_status: str = STATUS_OK
     wasm_status: str = STATUS_OK
+    footprint_status: str = STATUS_OK
+    read_entries_now: int = 0
+    write_entries_now: int = 0
+    read_bytes_now: int = 0
+    write_bytes_now: int = 0
     overall: str = STATUS_OK
     notes: list = field(default_factory=list)
 
@@ -118,6 +148,14 @@ def read_metrics(path: str) -> list[MetricRecord]:
             wasm_bytes=int(obj.get("wasm_bytes", 0) or 0),
             cpu_ceiling=int(obj.get("cpu_ceiling", 0) or 0),
             mem_ceiling=int(obj.get("mem_ceiling", 0) or 0),
+            read_entries=int(obj.get("read_entries", 0) or 0),
+            write_entries=int(obj.get("write_entries", 0) or 0),
+            read_bytes=int(obj.get("read_bytes", 0) or 0),
+            write_bytes=int(obj.get("write_bytes", 0) or 0),
+            read_entries_ceiling=int(obj.get("read_entries_ceiling", 0) or 0),
+            write_entries_ceiling=int(obj.get("write_entries_ceiling", 0) or 0),
+            read_bytes_ceiling=int(obj.get("read_bytes_ceiling", 0) or 0),
+            write_bytes_ceiling=int(obj.get("write_bytes_ceiling", 0) or 0),
         )
 
     # Auto-detect: JSON array starts with '[', JSONL starts with '{'.
@@ -198,10 +236,43 @@ def compare(current: list[MetricRecord], baseline: list[MetricRecord],
             notes.append(f"mem {cur.mem_bytes} >= ceiling {cur.mem_ceiling}")
             mem_s = STATUS_FAIL
 
+        # Ledger footprint: hard Mainnet caps plus any per-entrypoint
+        # ceilings carried by the record. Baseline deltas only apply when
+        # the baseline actually recorded footprint fields (> 0).
+        footprint_s = STATUS_OK
+        for label, now, base_v, ceiling, cap in (
+            ("read_entries", cur.read_entries,
+             base.read_entries if base else None,
+             cur.read_entries_ceiling, DEFAULT_READ_ENTRIES_CAP),
+            ("write_entries", cur.write_entries,
+             base.write_entries if base else None,
+             cur.write_entries_ceiling, DEFAULT_WRITE_ENTRIES_CAP),
+            ("read_bytes", cur.read_bytes,
+             base.read_bytes if base else None,
+             cur.read_bytes_ceiling, DEFAULT_READ_BYTES_CAP),
+            ("write_bytes", cur.write_bytes,
+             base.write_bytes if base else None,
+             cur.write_bytes_ceiling, DEFAULT_WRITE_BYTES_CAP),
+        ):
+            if now > cap:
+                notes.append(f"{label} {now} > Mainnet cap {cap}")
+                footprint_s = STATUS_FAIL
+            if ceiling and now > ceiling:
+                notes.append(f"{label} {now} > ceiling {ceiling}")
+                footprint_s = STATUS_FAIL
+            d = pct_delta(now, base_v if base_v else None)
+            st = classify(d, warn_pct, fail_pct, now, cap, has_cap=False)
+            if st == STATUS_FAIL:
+                footprint_s = STATUS_FAIL
+                notes.append(f"{label} regressed {fmt_delta(d)} vs baseline")
+            elif st == STATUS_WARN and footprint_s == STATUS_OK:
+                footprint_s = STATUS_WARN
+                notes.append(f"{label} grew {fmt_delta(d)} vs baseline")
+
         overall = STATUS_OK
-        if cpu_s == STATUS_FAIL or mem_s == STATUS_FAIL or wasm_s == STATUS_FAIL:
+        if STATUS_FAIL in (cpu_s, mem_s, wasm_s, footprint_s):
             overall = STATUS_FAIL
-        elif cpu_s == STATUS_WARN or mem_s == STATUS_WARN or wasm_s == STATUS_WARN:
+        elif STATUS_WARN in (cpu_s, mem_s, wasm_s, footprint_s):
             overall = STATUS_WARN
 
         results.append(Comparison(
@@ -210,6 +281,11 @@ def compare(current: list[MetricRecord], baseline: list[MetricRecord],
             mem_now=cur.mem_bytes, mem_base=base.mem_bytes if base else None, mem_delta_pct=mem_d,
             wasm_now=cur.wasm_bytes, wasm_base=base.wasm_bytes if base else None, wasm_delta_pct=wasm_d,
             cpu_status=cpu_s, mem_status=mem_s, wasm_status=wasm_s,
+            footprint_status=footprint_s,
+            read_entries_now=cur.read_entries,
+            write_entries_now=cur.write_entries,
+            read_bytes_now=cur.read_bytes,
+            write_bytes_now=cur.write_bytes,
             overall=overall, notes=notes,
         ))
     return results
@@ -264,15 +340,17 @@ def render_markdown(results: list[Comparison], had_baseline: bool,
         return "\n".join(lines)
 
     # Per-entrypoint table
-    lines.append("| Contract | Entrypoint | CPU insns | CPU Δ | Mem bytes | Mem Δ | WASM bytes | WASM Δ | Status |")
-    lines.append("|---|---|---:|---:|---:|---:|---:|---:|:---:|")
+    lines.append("| Contract | Entrypoint | CPU insns | CPU Δ | Mem bytes | Mem Δ | WASM bytes | WASM Δ | Read entries | Write entries | Read bytes | Write bytes | Status |")
+    lines.append("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|:---:|")
     for r in results:
         lines.append(
-            "| {c} | {e} | {cpu} | {cpud} | {mem} | {memd} | {wasm} | {wasmd} | {st} |".format(
+            "| {c} | {e} | {cpu} | {cpud} | {mem} | {memd} | {wasm} | {wasmd} | {re} | {we} | {rb} | {wb} | {st} |".format(
                 c=r.contract, e=r.entrypoint,
                 cpu=fmt_int(r.cpu_now), cpud=fmt_delta(r.cpu_delta_pct),
                 mem=fmt_int(r.mem_now), memd=fmt_delta(r.mem_delta_pct),
                 wasm=fmt_int(r.wasm_now), wasmd=fmt_delta(r.wasm_delta_pct),
+                re=fmt_int(r.read_entries_now), we=fmt_int(r.write_entries_now),
+                rb=fmt_int(r.read_bytes_now), wb=fmt_int(r.write_bytes_now),
                 st=f"{EMOJI[r.overall]} {r.overall}",
             )
         )
@@ -293,6 +371,14 @@ def render_markdown(results: list[Comparison], had_baseline: bool,
                 base = fmt_int(r.mem_base) if r.mem_base is not None else "N/A"
                 lines.append(f"- Mem: {fmt_int(r.mem_now)} (base {base}, {fmt_delta(r.mem_delta_pct)}) "
                               f"[{r.mem_status}]")
+            if r.footprint_status != STATUS_OK:
+                lines.append(
+                    f"- Footprint: {r.read_entries_now} read / "
+                    f"{r.write_entries_now} write entries, "
+                    f"{fmt_int(r.read_bytes_now)} read / "
+                    f"{fmt_int(r.write_bytes_now)} write bytes "
+                    f"[{r.footprint_status}]"
+                )
             if r.wasm_status != STATUS_OK:
                 base = fmt_int(r.wasm_base) if r.wasm_base is not None else "N/A"
                 lines.append(f"- WASM: {fmt_int(r.wasm_now)} (base {base}, {fmt_delta(r.wasm_delta_pct)}) "

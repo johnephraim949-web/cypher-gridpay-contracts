@@ -69,3 +69,9 @@ fn rma_requires_delivery_and_expiry_releases_quota() {
         100
     );
 }
+
+// Budget benchmark suite (issue #559). Registered from this existing
+// #[cfg(test)] module so the test-only suite does not require touching
+// the monolithic lib.rs; the suite itself lives in budget_bench.rs.
+#[path = "budget_bench.rs"]
+mod budget_bench;
