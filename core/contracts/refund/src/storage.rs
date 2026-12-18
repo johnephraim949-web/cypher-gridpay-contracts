@@ -1,185 +1,196 @@
-//! Storage helpers that keep ledger entries alive.
-//!
-//! On Soroban, persistent entries and the contract instance are archived once
-//! their TTL runs out, locking the funds and records they hold until someone
-//! restores them. Every active read or write goes through these helpers so the
-//! touched entry's TTL is extended automatically.
+//! Refund-contract storage: shared TTL/Merkle helpers re-exported from
+//! `gridpay-common` (issue #553), the arbitrator-cooldown / jurisdiction
+//! keys (issue #552), and the epoch reason-code analytics records the
+//! contract's analytics entry points read and write.
 
-use soroban_sdk::{
-    contracttype, symbol_short, xdr::ToXdr, Bytes, BytesN, Env, IntoVal, Symbol, TryFromVal, Val,
-    Vec,
+use soroban_sdk::{contracttype, Address, Env, Symbol};
+
+use crate::cooldown_registry::{ArbitratorCooldown, JurisdictionRefundFloor};
+use crate::{EpochReasonCodeStats, RefundReasonCode};
+
+pub use gridpay_common::merkle::{
+    append_archived_leaf, archived_record_leaf, get_merkle_frontier,
+    verify_archived_record_inclusion, IncrementalMerkleFrontier, MERKLE_TREE_DEPTH,
 };
+pub use gridpay_common::ttl::{
+    extend_instance, extend_instance_until, extend_persistent, get_persistent, has_persistent,
+    read_sharded, remove_persistent, set_persistent, write_sharded, StorageTier,
+    DAY_IN_LEDGERS, INSTANCE_BUMP_AMOUNT, INSTANCE_LIFETIME_THRESHOLD, MAX_INSTANCE_STORAGE_BYTES,
+    PERSISTENT_BUMP_AMOUNT, PERSISTENT_LIFETIME_THRESHOLD, SHARD_CAPACITY,
+};
+#[cfg(test)]
+pub use gridpay_common::ttl::{assert_instance_storage_within_budget, instance_storage_xdr_len};
 
-/// Approximate number of ledgers closed per day (~5s per ledger).
-pub const DAY_IN_LEDGERS: u32 = 17_280;
+// ============================================================================
+// COOLDOWN REGISTRY / JURISDICTION STORAGE (issue #552)
+// ============================================================================
 
-/// Persistent entries are extended to this many ledgers when touched.
-pub const PERSISTENT_BUMP_AMOUNT: u32 = 30 * DAY_IN_LEDGERS;
-/// Persistent entries are only extended once their TTL drops below this.
-pub const PERSISTENT_LIFETIME_THRESHOLD: u32 = PERSISTENT_BUMP_AMOUNT - DAY_IN_LEDGERS;
-
-/// The contract instance is extended to this many ledgers when touched.
-pub const INSTANCE_BUMP_AMOUNT: u32 = 30 * DAY_IN_LEDGERS;
-/// The contract instance is only extended once its TTL drops below this.
-pub const INSTANCE_LIFETIME_THRESHOLD: u32 = INSTANCE_BUMP_AMOUNT - DAY_IN_LEDGERS;
-
-/// Extends the TTL of the contract instance (and all instance storage).
-pub fn extend_instance(env: &Env) {
-    env.storage()
-        .instance()
-        .extend_ttl(INSTANCE_LIFETIME_THRESHOLD, INSTANCE_BUMP_AMOUNT);
+/// Persistent keys for arbitrator cooldowns and jurisdiction floors. All
+/// entries are persistent with TTL renewal on every touch, so a cooldown or
+/// statutory floor can never silently archive away while it should apply.
+#[derive(Clone)]
+#[contracttype]
+pub enum CooldownKey {
+    /// Repeat-pair record by (arbitrator, counterparty).
+    Pair(Address, Address),
+    /// Statutory floor by packed ISO-3166-1 alpha-2 code.
+    Jurisdiction(u32),
+    /// A merchant's assigned jurisdiction code.
+    MerchantJurisdiction(Address),
+    /// Admin-configured cooldown duration in seconds.
+    Config,
 }
 
-/// Extends the TTL of a persistent entry. The entry must exist.
-pub fn extend_persistent<K>(env: &Env, key: &K)
-where
-    K: IntoVal<Env, Val>,
-{
-    env.storage().persistent().extend_ttl(
-        key,
-        PERSISTENT_LIFETIME_THRESHOLD,
-        PERSISTENT_BUMP_AMOUNT,
+pub fn get_arbitrator_cooldown(
+    env: &Env,
+    arbitrator: &Address,
+    counterparty: &Address,
+) -> Option<ArbitratorCooldown> {
+    get_persistent(
+        env,
+        &CooldownKey::Pair(arbitrator.clone(), counterparty.clone()),
+    )
+}
+
+pub fn set_arbitrator_cooldown(env: &Env, record: &ArbitratorCooldown) {
+    set_persistent(
+        env,
+        &CooldownKey::Pair(record.arbitrator.clone(), record.merchant.clone()),
+        record,
     );
 }
 
-/// Reads a persistent entry, extending its TTL if it exists.
-pub fn get_persistent<K, V>(env: &Env, key: &K) -> Option<V>
-where
-    K: IntoVal<Env, Val>,
-    V: TryFromVal<Env, Val>,
-{
-    let value = env.storage().persistent().get::<K, V>(key);
-    if value.is_some() {
-        extend_persistent(env, key);
-    }
-    value
+pub fn remove_arbitrator_cooldown(env: &Env, arbitrator: &Address, counterparty: &Address) {
+    remove_persistent(
+        env,
+        &CooldownKey::Pair(arbitrator.clone(), counterparty.clone()),
+    );
 }
 
-/// Checks whether a persistent entry exists, extending its TTL if it does.
-pub fn has_persistent<K>(env: &Env, key: &K) -> bool
-where
-    K: IntoVal<Env, Val>,
-{
-    let exists = env.storage().persistent().has(key);
-    if exists {
-        extend_persistent(env, key);
-    }
-    exists
+pub fn get_jurisdiction_floor(env: &Env, jurisdiction_code: u32) -> Option<JurisdictionRefundFloor> {
+    get_persistent(env, &CooldownKey::Jurisdiction(jurisdiction_code))
 }
 
-/// Writes a persistent entry and extends its TTL.
-pub fn set_persistent<K, V>(env: &Env, key: &K, value: &V)
-where
-    K: IntoVal<Env, Val>,
-    V: IntoVal<Env, Val>,
-{
-    env.storage().persistent().set(key, value);
-    extend_persistent(env, key);
+pub fn set_jurisdiction_floor(env: &Env, floor: &JurisdictionRefundFloor) {
+    set_persistent(env, &CooldownKey::Jurisdiction(floor.jurisdiction_code), floor);
 }
 
-/// Depth of the archived-record Merkle accumulator (Issue #243): up to 2^20
-/// leaves, with a frontier of 20 * 32 = 640 bytes.
-pub const MERKLE_TREE_DEPTH: u32 = 20;
-
-const MERKLE_FRONTIER_KEY: Symbol = symbol_short!("arch_imt");
-
-/// Incremental Merkle tree over the SHA-256 digests of finalized/archived
-/// records (Issue #243). Only the rightmost filled node of each level is kept,
-/// so off-chain copies of archived records can be proven against `root`.
-#[derive(Clone, Debug, PartialEq)]
-#[contracttype]
-pub struct IncrementalMerkleFrontier {
-    pub frontier: Vec<BytesN<32>>,
-    pub leaf_count: u64,
-    pub root: BytesN<32>,
+pub fn get_merchant_jurisdiction(env: &Env, merchant: &Address) -> Option<u32> {
+    get_persistent(env, &CooldownKey::MerchantJurisdiction(merchant.clone()))
 }
 
-fn hash_pair(env: &Env, left: &BytesN<32>, right: &BytesN<32>) -> BytesN<32> {
-    let mut data = Bytes::from_array(env, &left.to_array());
-    data.extend_from_array(&right.to_array());
-    env.crypto().sha256(&data).to_bytes()
+pub fn set_merchant_jurisdiction(env: &Env, merchant: &Address, jurisdiction_code: u32) {
+    set_persistent(
+        env,
+        &CooldownKey::MerchantJurisdiction(merchant.clone()),
+        &jurisdiction_code,
+    );
 }
 
-/// Returns the stored frontier, or the empty tree (all-zero leaves).
-pub fn get_merkle_frontier(env: &Env) -> IncrementalMerkleFrontier {
-    if let Some(imt) = get_persistent(env, &MERKLE_FRONTIER_KEY) {
-        return imt;
-    }
-    let mut frontier = Vec::new(env);
-    let mut zero = BytesN::from_array(env, &[0u8; 32]);
-    for _ in 0..MERKLE_TREE_DEPTH {
-        frontier.push_back(zero.clone());
-        zero = hash_pair(env, &zero, &zero);
-    }
-    IncrementalMerkleFrontier {
-        frontier,
-        leaf_count: 0,
-        root: zero,
+pub fn get_cooldown_config(env: &Env) -> Option<u64> {
+    get_persistent(env, &CooldownKey::Config)
+}
+
+pub fn set_cooldown_config(env: &Env, cooldown_secs: u64) {
+    set_persistent(env, &CooldownKey::Config, &cooldown_secs);
+}
+
+// ============================================================================
+// EPOCH REASON-CODE ANALYTICS
+// ============================================================================
+
+/// Every canonical reason code, in the fixed order analytics return.
+pub const ALL_REASON_CODES: [RefundReasonCode; 6] = [
+    RefundReasonCode::ProductDefect,
+    RefundReasonCode::NonDelivery,
+    RefundReasonCode::DuplicateCharge,
+    RefundReasonCode::Unauthorized,
+    RefundReasonCode::CustomerRequest,
+    RefundReasonCode::Other,
+];
+
+/// Seconds per analytics epoch (30 days).
+pub const REASON_EPOCH_SECS: u64 = 30 * 24 * 60 * 60;
+
+/// The 30-day analytics epoch a timestamp falls in.
+pub fn reason_epoch(timestamp: u64) -> u32 {
+    (timestamp / REASON_EPOCH_SECS) as u32
+}
+
+fn reason_index(reason: &RefundReasonCode) -> u32 {
+    match reason {
+        RefundReasonCode::ProductDefect => 0,
+        RefundReasonCode::NonDelivery => 1,
+        RefundReasonCode::DuplicateCharge => 2,
+        RefundReasonCode::Unauthorized => 3,
+        RefundReasonCode::CustomerRequest => 4,
+        RefundReasonCode::Other => 5,
     }
 }
 
-/// SHA-256 digest of a record's XDR encoding, used as its Merkle leaf.
-pub fn archived_record_leaf<T>(env: &Env, record: &T) -> BytesN<32>
-where
-    T: IntoVal<Env, Val> + Clone,
-{
-    env.crypto().sha256(&record.clone().to_xdr(env)).to_bytes()
-}
+type EpochStatsKey = (Symbol, Option<Address>, u32, u32);
 
-/// Appends a leaf to the accumulator and returns its index.
-///
-/// # Panics
-/// Panics once all 2^`MERKLE_TREE_DEPTH` leaves are used.
-pub fn append_archived_leaf(env: &Env, leaf: BytesN<32>) -> u64 {
-    let mut imt = get_merkle_frontier(env);
-    let index = imt.leaf_count;
-    if index >= 1u64 << MERKLE_TREE_DEPTH {
-        panic!("archived record accumulator is full");
-    }
-
-    let mut node = leaf;
-    let mut zero = BytesN::from_array(env, &[0u8; 32]);
-    let mut position = index;
-    for level in 0..MERKLE_TREE_DEPTH {
-        if position & 1 == 0 {
-            imt.frontier.set(level, node.clone());
-            node = hash_pair(env, &node, &zero);
-        } else {
-            node = hash_pair(env, &imt.frontier.get_unchecked(level), &node);
-        }
-        zero = hash_pair(env, &zero, &zero);
-        position >>= 1;
-    }
-
-    imt.root = node;
-    imt.leaf_count += 1;
-    set_persistent(env, &MERKLE_FRONTIER_KEY, &imt);
-    index
-}
-
-/// Checks that `leaf_hash` sits at `index` under the current root, given its
-/// `MERKLE_TREE_DEPTH` sibling hashes ordered from the leaf level upwards.
-/// Indices at or beyond `leaf_count` are rejected.
-pub fn verify_archived_record_inclusion(
+fn epoch_stats_key(
     env: &Env,
-    leaf_hash: BytesN<32>,
-    index: u64,
-    proof: Vec<BytesN<32>>,
-) -> bool {
-    let imt = get_merkle_frontier(env);
-    if index >= imt.leaf_count || proof.len() != MERKLE_TREE_DEPTH {
-        return false;
-    }
+    merchant: &Option<Address>,
+    epoch_id: u32,
+    reason: &RefundReasonCode,
+) -> EpochStatsKey {
+    (
+        Symbol::new(env, "epoch_reason_stats"),
+        merchant.clone(),
+        epoch_id,
+        reason_index(reason),
+    )
+}
 
-    let mut node = leaf_hash;
-    let mut position = index;
-    for sibling in proof.iter() {
-        node = if position & 1 == 0 {
-            hash_pair(env, &node, &sibling)
-        } else {
-            hash_pair(env, &sibling, &node)
-        };
-        position >>= 1;
+/// Reads one merchant's (or, with `merchant: None`, the platform-wide)
+/// stats for a reason code in an epoch, zeroed where nothing happened.
+pub fn read_epoch_reason_stats(
+    env: &Env,
+    merchant: Option<Address>,
+    epoch_id: u32,
+    reason: RefundReasonCode,
+) -> EpochReasonCodeStats {
+    let key = epoch_stats_key(env, &merchant, epoch_id, &reason);
+    get_persistent(env, &key).unwrap_or(EpochReasonCodeStats {
+        epoch_id,
+        reason_code: reason,
+        count: 0,
+        total_amount: 0,
+        approved_count: 0,
+    })
+}
+
+fn bump_epoch_reason_stats(
+    env: &Env,
+    merchant: Option<Address>,
+    epoch_id: u32,
+    reason: &RefundReasonCode,
+    approved_amount: Option<i128>,
+) {
+    let mut stats = read_epoch_reason_stats(env, merchant.clone(), epoch_id, reason.clone());
+    match approved_amount {
+        None => stats.count = stats.count.saturating_add(1),
+        Some(amount) => {
+            stats.approved_count = stats.approved_count.saturating_add(1);
+            stats.total_amount = stats.total_amount.saturating_add(amount);
+        }
     }
-    node == imt.root
+    let key = epoch_stats_key(env, &merchant, epoch_id, reason);
+    set_persistent(env, &key, &stats);
+}
+
+/// Records refund activity in an epoch for both the merchant and the
+/// platform-wide aggregate. `approved_amount: None` records a request;
+/// `Some(amount)` records an approval/payout of that amount.
+pub fn record_epoch_reason_stats(
+    env: &Env,
+    merchant: &Address,
+    epoch_id: u32,
+    reason: &RefundReasonCode,
+    approved_amount: Option<i128>,
+) {
+    bump_epoch_reason_stats(env, Some(merchant.clone()), epoch_id, reason, approved_amount);
+    bump_epoch_reason_stats(env, None, epoch_id, reason, approved_amount);
 }

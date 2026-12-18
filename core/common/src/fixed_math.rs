@@ -7,8 +7,8 @@
 //! - `mul_div_ceil`  for inflows: protocol fees, premiums, required collateral.
 //! - `mul_div_floor` for outflows: user payouts, rebates, forwarded amounts.
 //!
-//! This file is the single source for all three contracts; `payment` and `refund`
-//! include it via `#[path]`.
+//! This module is the single source for all three contracts, shared through
+//! the `gridpay-common` crate (issue #553).
 #![allow(dead_code)]
 
 use soroban_sdk::{Env, U256};
@@ -79,6 +79,16 @@ pub fn mul_div_ceil_or_panic(env: &Env, a: i128, b: i128, denominator: i128) -> 
     }
 }
 
+/// Basis points of `amount`, rounded down (outflows: payouts, rebates).
+pub fn bps_of_floor(env: &Env, amount: i128, bps: i128) -> Result<i128, ArithmeticOverflow> {
+    mul_div_floor(env, amount, bps, 10_000)
+}
+
+/// Basis points of `amount`, rounded up (inflows: fees, premiums).
+pub fn bps_of_ceil(env: &Env, amount: i128, bps: i128) -> Result<i128, ArithmeticOverflow> {
+    mul_div_ceil(env, amount, bps, 10_000)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -118,6 +128,15 @@ mod tests {
             mul_div_floor(&env, i128::MAX, 2, 1),
             Err(ArithmeticOverflow)
         );
+    }
+
+    #[test]
+    fn bps_helpers_round_in_protocol_favour() {
+        let env = Env::default();
+        assert_eq!(bps_of_floor(&env, 1_001, 250), Ok(25));
+        assert_eq!(bps_of_ceil(&env, 1_001, 250), Ok(26));
+        assert_eq!(bps_of_floor(&env, 10_000, 10_000), Ok(10_000));
+        assert_eq!(bps_of_ceil(&env, -1, 250), Err(ArithmeticOverflow));
     }
 
     #[test]

@@ -1,0 +1,22 @@
+[package]
+name = "gridpay-common"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Shared fixed-point math, reentrancy guard, storage TTL and Merkle accumulator helpers for the Cypher GridPay core contracts"
+
+[lib]
+crate-type = ["lib"]
+doctest = false
+
+[features]
+# Enables the instance-storage budget helpers in `ttl`, which enumerate
+# instance storage through the SDK test utilities. Contract crates turn this
+# on in dev-dependencies only; production WASM builds never see it.
+testutils = ["soroban-sdk/testutils"]
+
+[dependencies]
+soroban-sdk = { workspace = true }
+
+[dev-dependencies]
+soroban-sdk = { workspace = true, features = ["testutils"] }
