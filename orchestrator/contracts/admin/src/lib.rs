@@ -1,4 +1,15 @@
 #![no_std]
+#![cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
+)]
+
+mod governance_timelock;
+
+pub use governance_timelock::{
+    GovernanceProposal, ProposalStatus, GOVERNANCE_PROPOSAL_VALIDITY_LEDGERS,
+    MIN_TIMELOCK_DELAY_LEDGERS,
+};
 
 #[cfg(test)]
 #[path = "test.rs"]
@@ -8,8 +19,8 @@ use escrow::EscrowContractClient;
 use payments::PaymentContractClient;
 use refund::RefundContractClient;
 use soroban_sdk::{
-    contract, contracterror, contractevent, contractimpl, contracttype, Address, BytesN, Env,
-    IntoVal, String, Symbol, Val, Vec,
+    contract, contracterror, contractevent, contractimpl, contracttype, token, Address, BytesN,
+    Env, IntoVal, String, Symbol, U256, Val, Vec,
 };
 
 #[contracterror]
@@ -38,6 +49,26 @@ pub enum Error {
     ParameterCooldownActive = 19,
     DependencyStillPaused = 20,
     DuplicateApproval = 21,
+    RotationToCurrentAddress = 22,
+    RotationTargetNotReady = 23,
+    PeerSyncFailed = 24,
+    InvalidUpgradeTarget = 25,
+    InvalidTreasuryAllocation = 26,
+    TreasuryAllocationNotSet = 27,
+    FeeHarvestFailed = 28,
+    FeeHarvestNotReceived = 29,
+    // Issue #576: harvest input validation and checked BPS math.
+    InvalidInput = 30,
+    DuplicateToken = 31,
+    TooManyTokens = 32,
+    ArithmeticOverflow = 33,
+    // Issue #574: governance timelock lifecycle.
+    TimelockDelayTooShort = 34,
+    GovernanceProposalNotFound = 35,
+    GovernanceProposalNotQueued = 36,
+    GovernanceTimelockActive = 37,
+    GovernanceProposalExpired = 38,
+    SupremeDisputeFailed = 39,
 }
 
 /// Identifies which downstream contract address is being rotated.
@@ -139,6 +170,13 @@ pub enum DataKey {
     ProtocolParameters,
     ParameterLastUpdated(ProtocolParameter),
     TargetPauseState(ContractTarget),
+    DeprecatedContracts(ContractTarget),
+    TreasuryAllocation,
+    TreasuryRecipients,
+    // Issue #574: governance timelock queue and designated guardian.
+    GovernanceProposal(u64),
+    GovernanceProposalCounter,
+    GovernanceGuardian,
 }
 
 /// How long an upgrade proposal stays executable once its timelock has
@@ -260,12 +298,33 @@ pub struct TreasuryRecipients {
     pub operations: Address,
 }
 
+/// Per-token result of a `harvest_all_protocol_fees` run (issue #576), so a
+/// caller running with `continue_on_token_error` can tell exactly which
+/// tokens were harvested, skipped, or isolated after a failure.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum TokenHarvestOutcome {
+    /// Fees were collected and the full split was paid out.
+    Harvested,
+    /// Nothing was accrued for this token in any child contract.
+    Skipped,
+    /// Some sources were collected and paid out, but at least one source or
+    /// payout failed and was isolated from the remaining tokens.
+    PartialFailure,
+    /// Nothing could be collected for this token (e.g. a broken or paused
+    /// token contract); the failure was isolated from the remaining tokens.
+    Failed,
+}
+
 /// What `harvest_all_protocol_fees` collected and paid out for one token.
-/// `total == from_payment + from_escrow + from_refund ==
-/// insurance_pool + arbitrator_incentive + protocol_treasury + operations`.
+/// For a `Harvested` token, `total == from_payment + from_escrow +
+/// from_refund == insurance_pool + arbitrator_incentive +
+/// protocol_treasury + operations`, with every rounding unit assigned to
+/// the protocol treasury.
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FeeHarvestReport {
+    pub outcome: TokenHarvestOutcome,
     pub token: Address,
     pub from_payment: i128,
     pub from_escrow: i128,
@@ -291,24 +350,52 @@ pub struct ProtocolFeesHarvested {
 
 const BPS_DENOMINATOR: u32 = 10_000;
 
-/// `amount * bps / 10_000`, rounded down, without overflowing for any
-/// non-negative `amount`.
-fn bps_share(amount: i128, bps: u32) -> i128 {
-    let bps = bps as i128;
-    let denom = BPS_DENOMINATOR as i128;
-    (amount / denom) * bps + (amount % denom) * bps / denom
+/// Maximum number of tokens one `harvest_all_protocol_fees` call may process
+/// (issue #576). Bounds the cross-contract footprint of a single harvest so
+/// it stays inside one transaction's resource budget; see `budget_bench`.
+pub const MAX_HARVEST_TOKENS: u32 = 16;
+
+/// `floor(amount * bps / 10_000)` computed with a U256 intermediate product
+/// (issue #576), so amounts adjacent to `i128::MAX` split without phantom
+/// overflow. Rejects negative amounts and quotients that do not fit `i128`.
+fn bps_share(env: &Env, amount: i128, bps: u32) -> Result<i128, Error> {
+    if amount < 0 {
+        return Err(Error::ArithmeticOverflow);
+    }
+    let product = U256::from_u128(env, amount as u128).mul(&U256::from_u32(env, bps));
+    let quotient = product
+        .div(&U256::from_u32(env, BPS_DENOMINATOR))
+        .to_u128()
+        .ok_or(Error::ArithmeticOverflow)?;
+    if quotient > i128::MAX as u128 {
+        return Err(Error::ArithmeticOverflow);
+    }
+    Ok(quotient as i128)
 }
 
-/// A proposed WASM upgrade awaiting approvals and its timelock.
-#[contracttype]
-#[derive(Clone, Debug)]
-pub struct UpgradeProposal {
-    pub contract_address: Address,
-    pub new_wasm_hash: BytesN<32>,
-    pub proposed_at: u64,
-    pub timelock_period: u64,
-    pub approvals: Vec<Address>,
-    pub executed: bool,
+/// Splits `total` by the treasury allocation. Insurance, arbitrator and
+/// operations shares are floored; the protocol treasury receives the
+/// remainder, including every rounding unit (deterministic dust allocation),
+/// so the four payouts always sum to exactly `total`.
+fn split_harvest(
+    env: &Env,
+    total: i128,
+    config: &TreasuryAllocationConfig,
+) -> Result<(i128, i128, i128, i128), Error> {
+    let insurance_pool = bps_share(env, total, config.insurance_pool_bps)?;
+    let arbitrator_incentive = bps_share(env, total, config.arbitrator_incentive_bps)?;
+    let operations = bps_share(env, total, config.operations_bps)?;
+    let protocol_treasury = total
+        .checked_sub(insurance_pool)
+        .and_then(|rest| rest.checked_sub(arbitrator_incentive))
+        .and_then(|rest| rest.checked_sub(operations))
+        .ok_or(Error::ArithmeticOverflow)?;
+    Ok((
+        insurance_pool,
+        arbitrator_incentive,
+        protocol_treasury,
+        operations,
+    ))
 }
 
 /// TTL for persistent upgrade proposals (~30 days at ~5s per ledger), bumped
@@ -894,24 +981,15 @@ impl AdminContract {
     /// A [`SystemStatus`] with the pause flag and schema version of each
     /// core contract.
     ///
-    /// # Panics
-    /// Panics if the admin contract has not been initialized.
-    pub fn get_system_status(env: Env) -> SystemStatus {
-        let payment_contract: Address = env
-            .storage()
-            .instance()
-            .get(&DataKey::PaymentContract)
-            .unwrap_or_else(|| panic!("admin contract not initialized"));
-        let escrow_contract: Address = env
-            .storage()
-            .instance()
-            .get(&DataKey::EscrowContract)
-            .unwrap_or_else(|| panic!("admin contract not initialized"));
-        let refund_contract: Address = env
-            .storage()
-            .instance()
-            .get(&DataKey::RefundContract)
-            .unwrap_or_else(|| panic!("admin contract not initialized"));
+    /// # Errors
+    /// Returns `Error::NotInitialized` if the admin contract has not been
+    /// initialized (issue #575), so canary/deployment probes get a typed
+    /// error instead of an unhandled WASM trap. The query is strictly
+    /// read-only: it never writes storage, and a paused peer contract is
+    /// reported in the status rather than failing the call.
+    pub fn get_system_status(env: Env) -> Result<SystemStatus, Error> {
+        let (payment_contract, escrow_contract, refund_contract) =
+            Self::get_contract_addresses(&env)?;
 
         let payment = PaymentContractClient::new(&env, &payment_contract);
         let escrow = EscrowContractClient::new(&env, &escrow_contract);
@@ -951,7 +1029,7 @@ impl AdminContract {
         target_pause_states.push_back(escrow_state.clone());
         target_pause_states.push_back(refund_state.clone());
 
-        SystemStatus {
+        Ok(SystemStatus {
             payment_paused: payment_state.paused,
             payment_schema_version: payment.get_schema_version(),
             escrow_paused: escrow_state.paused,
@@ -962,7 +1040,7 @@ impl AdminContract {
             escrow_pause_state: escrow_state,
             refund_pause_state: refund_state,
             target_pause_states,
-        }
+        })
     }
 
     fn target_symbol(env: &Env, target: &ContractTarget) -> Symbol {
@@ -1471,13 +1549,7 @@ impl AdminContract {
         run_migration_target: Option<u32>,
     ) -> Result<u64, Error> {
         admin.require_auth();
-        // The stored admin, or an active UpgradeProposer scoped to this target.
-        Self::require_active_role(
-            &env,
-            &admin,
-            OperatorRole::UpgradeProposer,
-            Some(contract_address.clone()),
-        )?;
+        Self::require_admin(&env, &admin)?;
 
         // Validate wasm hash is not zero
         let zero_hash = BytesN::<32>::from_array(&env, &[0u8; 32]);
@@ -1556,10 +1628,8 @@ impl AdminContract {
         }
 
         // Check if admin already approved
-        for i in 0..proposal.approvals.len() {
-            if proposal.approvals.get(i).unwrap() == admin {
-                return Ok(()); // Already approved, idempotent
-            }
+        if proposal.approvals.contains(&admin) {
+            return Ok(()); // Already approved, idempotent
         }
 
         proposal.approvals.push_back(admin);
@@ -1632,13 +1702,6 @@ impl AdminContract {
             return Err(Error::InsufficientApprovals);
         }
 
-        // Soroban only lets a contract replace its own code, and the
-        // payment/escrow/refund contracts expose no upgrade entry point, so
-        // only the admin contract itself can be upgraded here.
-        if proposal.contract_address != env.current_contract_address() {
-            return Err(Error::InvalidUpgradeTarget);
-        }
-
         // Mark as executed
         proposal.executed = true;
         Self::store_upgrade_proposal(&env, proposal_id, &proposal);
@@ -1654,23 +1717,35 @@ impl AdminContract {
             return Err(Error::TargetNotPaused);
         }
 
-        // Upgrade: only the target itself can swap its WASM, so it exposes an
-        // `upgrade` entry point that reports the hash it installed.
-        let installed_hash: BytesN<32> = env.invoke_contract(
+        // Upgrade: only the target itself can swap its WASM, so it must
+        // expose an `upgrade` entry point that reports the hash it
+        // installed. A target without one (e.g. the current payment,
+        // escrow and refund contracts) is rejected with a typed error
+        // instead of trapping, and the executed flag above rolls back.
+        let installed_hash: BytesN<32> = match env.try_invoke_contract::<
+            BytesN<32>,
+            soroban_sdk::Error,
+        >(
             &target,
             &Symbol::new(&env, "upgrade"),
             (this.clone(), proposal.new_wasm_hash.clone()).into_val(&env),
-        );
+        ) {
+            Ok(Ok(hash)) => hash,
+            _ => return Err(Error::InvalidUpgradeTarget),
+        };
         if installed_hash != proposal.expected_wasm_hash {
             return Err(Error::PostUpgradeVerificationFailed);
         }
 
         if let Some(target_version) = proposal.run_migration_target {
-            env.invoke_contract::<Val>(
+            let migrated = env.try_invoke_contract::<Val, soroban_sdk::Error>(
                 &target,
                 &Symbol::new(&env, "migrate_schema"),
                 (this, target_version).into_val(&env),
             );
+            if !matches!(migrated, Ok(Ok(_))) {
+                return Err(Error::PostUpgradeVerificationFailed);
+            }
         }
 
         // Post-upgrade invariants: expected schema, no downgrade, and the
@@ -1744,8 +1819,20 @@ impl AdminContract {
     ) -> Result<ProtocolParameters, Error> {
         admin.require_auth();
         Self::require_admin(&env, &admin)?;
+        Self::apply_protocol_parameter_patch(&env, patch)
+    }
+
+    /// Validates and applies a parameter patch and broadcasts the result.
+    /// Shared by the direct `sync_protocol_parameters` entry point and by
+    /// governance-timelock execution (issue #574), so a queued proposal is
+    /// subject to exactly the same guardrails when it executes. Callers are
+    /// responsible for authorizing the actor before calling this.
+    fn apply_protocol_parameter_patch(
+        env: &Env,
+        patch: ProtocolParameterPatch,
+    ) -> Result<ProtocolParameters, Error> {
         let (payment_contract, escrow_contract, refund_contract) =
-            Self::get_contract_addresses(&env)?;
+            Self::get_contract_addresses(env)?;
 
         type G = GlobalParameterGuardrails;
         let mut params = Self::get_protocol_parameters(env.clone());
@@ -1755,7 +1842,7 @@ impl AdminContract {
                 return Err(Error::ParameterOutOfBounds);
             }
             Self::check_parameter_change(
-                &env,
+                env,
                 ProtocolParameter::MaxFeeBps,
                 params.max_fee_bps as u64,
                 v as u64,
@@ -1767,7 +1854,7 @@ impl AdminContract {
                 return Err(Error::ParameterOutOfBounds);
             }
             Self::check_parameter_change(
-                &env,
+                env,
                 ProtocolParameter::MinFinalityDelaySecs,
                 params.min_finality_delay_secs,
                 v,
@@ -1779,7 +1866,7 @@ impl AdminContract {
                 return Err(Error::ParameterOutOfBounds);
             }
             Self::check_parameter_change(
-                &env,
+                env,
                 ProtocolParameter::MaxSlippageBps,
                 params.max_slippage_bps as u64,
                 v as u64,
@@ -1791,7 +1878,7 @@ impl AdminContract {
                 return Err(Error::ParameterOutOfBounds);
             }
             Self::check_parameter_change(
-                &env,
+                env,
                 ProtocolParameter::MinEscrowHoldSecs,
                 params.min_escrow_hold_secs,
                 v,
@@ -1815,10 +1902,287 @@ impl AdminContract {
                 parameters: params.clone(),
                 synced_at: now,
             })
-            .publish(&env);
+            .publish(env);
         }
 
         Ok(params)
+    }
+
+    // ── Governance timelock (issue #574) ────────────────────────────────
+
+    /// Designates the guardian who may veto queued governance proposals.
+    /// Only the stored admin may set it; until set, the emergency pauser is
+    /// the guardian, keeping veto power separate from the proposing admin.
+    pub fn set_governance_guardian(
+        env: Env,
+        admin: Address,
+        guardian: Address,
+    ) -> Result<(), Error> {
+        admin.require_auth();
+        Self::require_admin(&env, &admin)?;
+        env.storage()
+            .instance()
+            .set(&DataKey::GovernanceGuardian, &guardian);
+        env.events().publish(
+            (Symbol::new(&env, "governance_guardian_set"), admin),
+            guardian,
+        );
+        Ok(())
+    }
+
+    /// The current governance guardian: the designated guardian if one was
+    /// set, otherwise the emergency pauser. `None` before initialization.
+    pub fn get_governance_guardian(env: Env) -> Option<Address> {
+        env.storage()
+            .instance()
+            .get(&DataKey::GovernanceGuardian)
+            .or_else(|| env.storage().instance().get(&DataKey::Pauser))
+    }
+
+    /// Queues a timelocked protocol-parameter change (issue #574).
+    ///
+    /// Only the stored admin may propose. `delay_ledgers` must be at least
+    /// `MIN_TIMELOCK_DELAY_LEDGERS`; the proposal becomes executable at
+    /// `eta_ledger = current ledger + delay_ledgers` and expires
+    /// `GOVERNANCE_PROPOSAL_VALIDITY_LEDGERS` after that. The new value is
+    /// checked against the absolute guardrail bounds at queue time and
+    /// again, with the step limit and cooldown, at execution time.
+    ///
+    /// # Errors
+    /// `NotInitialized` / `Unauthorized` for anyone but the stored admin,
+    /// `TimelockDelayTooShort` below the minimum delay, and
+    /// `ParameterOutOfBounds` for a value outside the absolute bounds.
+    pub fn queue_governance_proposal(
+        env: Env,
+        proposer: Address,
+        param_key: ProtocolParameter,
+        new_value: u64,
+        delay_ledgers: u64,
+    ) -> Result<u64, Error> {
+        proposer.require_auth();
+        Self::require_admin(&env, &proposer)?;
+        if delay_ledgers < MIN_TIMELOCK_DELAY_LEDGERS {
+            return Err(Error::TimelockDelayTooShort);
+        }
+        Self::check_parameter_bounds(&param_key, new_value)?;
+
+        let proposal_id: u64 = env
+            .storage()
+            .instance()
+            .get(&DataKey::GovernanceProposalCounter)
+            .unwrap_or(0);
+        let queued_at_ledger = env.ledger().sequence() as u64;
+        let eta_ledger = queued_at_ledger.saturating_add(delay_ledgers);
+        let proposal = GovernanceProposal {
+            proposal_id,
+            proposer: proposer.clone(),
+            param_key,
+            new_value,
+            queued_at_ledger,
+            eta_ledger,
+            expiry_ledger: eta_ledger
+                .saturating_add(GOVERNANCE_PROPOSAL_VALIDITY_LEDGERS),
+            status: ProposalStatus::Queued,
+            vetoed_by: None,
+            veto_reason: None,
+        };
+        Self::store_governance_proposal(&env, &proposal);
+        env.storage()
+            .instance()
+            .set(&DataKey::GovernanceProposalCounter, &(proposal_id + 1));
+        env.events().publish(
+            (Symbol::new(&env, "governance_proposal_queued"), proposer),
+            (proposal_id, eta_ledger),
+        );
+        Ok(proposal_id)
+    }
+
+    /// Vetoes a queued governance proposal (issue #574). Only the
+    /// designated guardian (see `set_governance_guardian`) may veto, and
+    /// only while the proposal is still queued and unexpired. A vetoed
+    /// proposal can never execute.
+    ///
+    /// # Errors
+    /// `Unauthorized` for a non-guardian, `GovernanceProposalNotFound` for
+    /// an unknown id, `GovernanceProposalNotQueued` for an executed or
+    /// already-vetoed proposal, and `GovernanceProposalExpired` past the
+    /// expiry window.
+    pub fn veto_governance_proposal(
+        env: Env,
+        guardian: Address,
+        proposal_id: u64,
+        reason: String,
+    ) -> Result<(), Error> {
+        guardian.require_auth();
+        let designated = Self::get_governance_guardian(env.clone())
+            .ok_or(Error::NotInitialized)?;
+        if guardian != designated {
+            return Err(Error::Unauthorized);
+        }
+        let mut proposal = Self::load_governance_proposal(&env, proposal_id)
+            .ok_or(Error::GovernanceProposalNotFound)?;
+        Self::require_queued_governance_proposal(&env, &proposal)?;
+        proposal.status = ProposalStatus::Vetoed;
+        proposal.vetoed_by = Some(guardian.clone());
+        proposal.veto_reason = Some(reason.clone());
+        Self::store_governance_proposal(&env, &proposal);
+        env.events().publish(
+            (Symbol::new(&env, "governance_proposal_vetoed"), guardian),
+            (proposal_id, reason),
+        );
+        Ok(())
+    }
+
+    /// Executes a queued governance proposal once its timelock has elapsed
+    /// (issue #574), applying the parameter change through the same
+    /// guardrails as `sync_protocol_parameters`. Only the stored admin may
+    /// execute. Premature execution, execution after expiry, and
+    /// re-execution of an executed or vetoed proposal are all rejected; if
+    /// the guardrails reject the change at execution time the proposal
+    /// stays queued until it expires or is vetoed.
+    pub fn execute_governance_proposal(
+        env: Env,
+        executor: Address,
+        proposal_id: u64,
+    ) -> Result<ProtocolParameters, Error> {
+        executor.require_auth();
+        Self::require_admin(&env, &executor)?;
+        let mut proposal = Self::load_governance_proposal(&env, proposal_id)
+            .ok_or(Error::GovernanceProposalNotFound)?;
+        Self::require_queued_governance_proposal(&env, &proposal)?;
+        let current_ledger = env.ledger().sequence() as u64;
+        if current_ledger < proposal.eta_ledger {
+            return Err(Error::GovernanceTimelockActive);
+        }
+
+        let patch = Self::governance_patch(&proposal)?;
+        let params = Self::apply_protocol_parameter_patch(&env, patch)?;
+
+        proposal.status = ProposalStatus::Executed;
+        Self::store_governance_proposal(&env, &proposal);
+        env.events().publish(
+            (Symbol::new(&env, "governance_proposal_executed"), executor),
+            proposal_id,
+        );
+        Ok(params)
+    }
+
+    /// Returns a governance proposal by id, with expiry derived as of the
+    /// current ledger (issue #574).
+    pub fn get_governance_proposal(
+        env: Env,
+        proposal_id: u64,
+    ) -> Result<GovernanceProposal, Error> {
+        let mut proposal = Self::load_governance_proposal(&env, proposal_id)
+            .ok_or(Error::GovernanceProposalNotFound)?;
+        proposal.status =
+            proposal.effective_status(env.ledger().sequence() as u64);
+        Ok(proposal)
+    }
+
+    /// Rejects proposals that are no longer queued: executed, vetoed, or
+    /// past their expiry window.
+    fn require_queued_governance_proposal(
+        env: &Env,
+        proposal: &GovernanceProposal,
+    ) -> Result<(), Error> {
+        match proposal.effective_status(env.ledger().sequence() as u64) {
+            ProposalStatus::Queued => Ok(()),
+            ProposalStatus::Expired => Err(Error::GovernanceProposalExpired),
+            ProposalStatus::Executed | ProposalStatus::Vetoed => {
+                Err(Error::GovernanceProposalNotQueued)
+            }
+        }
+    }
+
+    /// Absolute guardrail bounds for a single parameter value, checked at
+    /// queue time so an out-of-bounds proposal never enters the queue.
+    fn check_parameter_bounds(
+        param_key: &ProtocolParameter,
+        new_value: u64,
+    ) -> Result<(), Error> {
+        type G = GlobalParameterGuardrails;
+        let in_bounds = match param_key {
+            ProtocolParameter::MaxFeeBps => {
+                new_value <= G::ABSOLUTE_MAX_FEE_BPS as u64
+            }
+            ProtocolParameter::MinFinalityDelaySecs => {
+                new_value >= G::ABSOLUTE_MIN_FINALITY_DELAY_SECS
+            }
+            ProtocolParameter::MaxSlippageBps => {
+                new_value <= G::ABSOLUTE_MAX_SLIPPAGE_BPS as u64
+            }
+            ProtocolParameter::MinEscrowHoldSecs => {
+                new_value >= G::ABSOLUTE_MIN_ESCROW_HOLD_SECS
+            }
+        };
+        if in_bounds {
+            Ok(())
+        } else {
+            Err(Error::ParameterOutOfBounds)
+        }
+    }
+
+    /// Builds the single-parameter patch a proposal applies on execution.
+    /// `u32` parameters were bounds-checked at queue time, so the narrowing
+    /// conversion cannot overflow; it is still checked rather than cast.
+    fn governance_patch(
+        proposal: &GovernanceProposal,
+    ) -> Result<ProtocolParameterPatch, Error> {
+        let mut patch = ProtocolParameterPatch {
+            max_fee_bps: None,
+            min_finality_delay_secs: None,
+            max_slippage_bps: None,
+            min_escrow_hold_secs: None,
+        };
+        match proposal.param_key {
+            ProtocolParameter::MaxFeeBps => {
+                patch.max_fee_bps = Some(
+                    u32::try_from(proposal.new_value)
+                        .map_err(|_| Error::ParameterOutOfBounds)?,
+                );
+            }
+            ProtocolParameter::MinFinalityDelaySecs => {
+                patch.min_finality_delay_secs = Some(proposal.new_value);
+            }
+            ProtocolParameter::MaxSlippageBps => {
+                patch.max_slippage_bps = Some(
+                    u32::try_from(proposal.new_value)
+                        .map_err(|_| Error::ParameterOutOfBounds)?,
+                );
+            }
+            ProtocolParameter::MinEscrowHoldSecs => {
+                patch.min_escrow_hold_secs = Some(proposal.new_value);
+            }
+        }
+        Ok(patch)
+    }
+
+    fn load_governance_proposal(
+        env: &Env,
+        proposal_id: u64,
+    ) -> Option<GovernanceProposal> {
+        let key = DataKey::GovernanceProposal(proposal_id);
+        let found: Option<GovernanceProposal> =
+            env.storage().persistent().get(&key);
+        if found.is_some() {
+            env.storage().persistent().extend_ttl(
+                &key,
+                PROPOSAL_TTL_THRESHOLD,
+                PROPOSAL_TTL_BUMP,
+            );
+        }
+        found
+    }
+
+    fn store_governance_proposal(env: &Env, proposal: &GovernanceProposal) {
+        let key = DataKey::GovernanceProposal(proposal.proposal_id);
+        env.storage().persistent().set(&key, proposal);
+        env.storage().persistent().extend_ttl(
+            &key,
+            PROPOSAL_TTL_THRESHOLD,
+            PROPOSAL_TTL_BUMP,
+        );
     }
 
     /// Enforces the per-parameter step-change limit and cooldown, then records
@@ -1895,8 +2259,14 @@ impl AdminContract {
             .instance()
             .get(&DataKey::RefundContract)
             .ok_or(Error::NotInitialized)?;
-        RefundContractClient::new(&env, &refund_contract)
-            .apply_supreme_refund_ruling(&stored_admin, &refund_id, &approve_customer);
+        let ruling = env.try_invoke_contract::<Val, soroban_sdk::Error>(
+            &refund_contract,
+            &Symbol::new(&env, "apply_supreme_refund_ruling"),
+            (stored_admin, refund_id, approve_customer).into_val(&env),
+        );
+        if !matches!(ruling, Ok(Ok(_))) {
+            return Err(Error::SupremeDisputeFailed);
+        }
 
         env.events().publish(
             (Symbol::new(&env, "supreme_dispute_resolved"), refund_id),
@@ -1958,23 +2328,47 @@ impl AdminContract {
     ///
     /// A contract with nothing accrued for a token is skipped; the other
     /// contracts are still harvested. This contract must be an admin of all
-    /// three. The harvested total is split by the configured basis points,
-    /// rounding down, and the rounding remainder goes to the protocol
-    /// treasury, so the four payouts always add up to exactly what was
-    /// harvested. A token with nothing to harvest anywhere gets no report.
+    /// three. The harvested total is split by the configured basis points
+    /// using U256-widened math, rounding down, and the rounding remainder
+    /// goes to the protocol treasury, so the four payouts always add up to
+    /// exactly what was harvested (issue #576).
+    ///
+    /// Input is bounded: `tokens` must be non-empty, contain no duplicates,
+    /// and hold at most `MAX_HARVEST_TOKENS` entries. Every token gets a
+    /// report carrying its `TokenHarvestOutcome`. With
+    /// `continue_on_token_error`, a broken or paused token (or a child that
+    /// refuses one sweep) is isolated: amounts already collected for that
+    /// token are still paid out, the outcome records the partial or total
+    /// failure, and the remaining tokens proceed. Without it, the first
+    /// failure aborts the whole harvest atomically.
     ///
     /// # Errors
     /// * `NotInitialized` / `Unauthorized` for anyone but the stored admin.
+    /// * `InvalidInput` for an empty `tokens` vector, `DuplicateToken` for
+    ///   a repeated address, `TooManyTokens` above `MAX_HARVEST_TOKENS`.
     /// * `TreasuryAllocationNotSet` before `set_treasury_allocation`.
-    /// * `FeeHarvestFailed` if a child refuses a sweep.
+    /// * `FeeHarvestFailed` if a child or token refuses a sweep and
+    ///   `continue_on_token_error` is false.
     /// * `FeeHarvestNotReceived` if swept fees did not reach this contract.
     pub fn harvest_all_protocol_fees(
         env: Env,
         caller: Address,
         tokens: Vec<Address>,
+        continue_on_token_error: bool,
     ) -> Result<Vec<FeeHarvestReport>, Error> {
         caller.require_auth();
         Self::require_admin(&env, &caller)?;
+        if tokens.is_empty() {
+            return Err(Error::InvalidInput);
+        }
+        if tokens.len() > MAX_HARVEST_TOKENS {
+            return Err(Error::TooManyTokens);
+        }
+        for (index, token_address) in tokens.iter().enumerate() {
+            if tokens.iter().take(index).any(|seen| seen == token_address) {
+                return Err(Error::DuplicateToken);
+            }
+        }
         let config: TreasuryAllocationConfig = env
             .storage()
             .instance()
@@ -2000,63 +2394,238 @@ impl AdminContract {
 
         let mut reports = Vec::new(&env);
         for token_address in tokens.iter() {
-            let token_client = token::Client::new(&env, &token_address);
-
-            let from_payment = if payment_fee_token.as_ref() == Some(&token_address) {
-                let accrued = payment.get_accumulated_fees();
-                if accrued > 0 {
-                    let before = token_client.balance(&this);
-                    payment
-                        .try_sweep_fees(&this, &accrued)
-                        .map_err(|_| Error::FeeHarvestFailed)?
-                        .map_err(|_| Error::FeeHarvestFailed)?;
-                    if token_client.balance(&this) - before != accrued {
-                        return Err(Error::FeeHarvestNotReceived);
+            match Self::harvest_one_token(
+                &env,
+                &this,
+                &payment,
+                &escrow,
+                &refund,
+                payment_fee_token.as_ref(),
+                &token_address,
+                &config,
+                &recipients,
+                continue_on_token_error,
+            ) {
+                Ok(report) => reports.push_back(report),
+                Err(error) => {
+                    if continue_on_token_error {
+                        reports.push_back(FeeHarvestReport {
+                            outcome: TokenHarvestOutcome::Failed,
+                            token: token_address,
+                            from_payment: 0,
+                            from_escrow: 0,
+                            from_refund: 0,
+                            total: 0,
+                            insurance_pool: 0,
+                            arbitrator_incentive: 0,
+                            protocol_treasury: 0,
+                            operations: 0,
+                        });
+                    } else {
+                        return Err(error);
                     }
                 }
-                accrued.max(0)
-            } else {
-                0
-            };
-
-            let escrow_accrued = escrow.get_accumulated_escrow_fees(&token_address);
-            let from_escrow = if escrow_accrued > 0 {
-                escrow
-                    .try_withdraw_escrow_fees(&this, &token_address, &this, &escrow_accrued)
-                    .map_err(|_| Error::FeeHarvestFailed)?
-                    .map_err(|_| Error::FeeHarvestFailed)?
-            } else {
-                0
-            };
-
-            let from_refund = refund
-                .try_sweep_protocol_fees(&this, &token_address, &this)
-                .map_err(|_| Error::FeeHarvestFailed)?
-                .map_err(|_| Error::FeeHarvestFailed)?;
-
-            let total = from_payment + from_escrow + from_refund;
-            if total <= 0 {
-                continue;
             }
+        }
+        Ok(reports)
+    }
 
-            let insurance_pool = bps_share(total, config.insurance_pool_bps);
-            let arbitrator_incentive = bps_share(total, config.arbitrator_incentive_bps);
-            let operations = bps_share(total, config.operations_bps);
-            // The remainder, including every rounding unit, goes to the
-            // treasury so the payouts add up to exactly `total`.
-            let protocol_treasury = total - insurance_pool - arbitrator_incentive - operations;
+    /// Harvests one token. With `continue_on_token_error`, per-source
+    /// failures are recorded in the report outcome instead of aborting;
+    /// amounts that were collected are still split and paid out so swept
+    /// fees are never stranded in this contract by a sibling failure.
+    #[allow(clippy::too_many_arguments)]
+    fn harvest_one_token(
+        env: &Env,
+        this: &Address,
+        payment: &PaymentContractClient<'_>,
+        escrow: &EscrowContractClient<'_>,
+        refund: &RefundContractClient<'_>,
+        payment_fee_token: Option<&Address>,
+        token_address: &Address,
+        config: &TreasuryAllocationConfig,
+        recipients: &TreasuryRecipients,
+        continue_on_token_error: bool,
+    ) -> Result<FeeHarvestReport, Error> {
+        let token_client = token::Client::new(env, token_address);
+        let mut failed = false;
 
-            for (to, amount) in [
-                (&recipients.insurance_pool, insurance_pool),
-                (&recipients.arbitrator_pool, arbitrator_incentive),
-                (&recipients.protocol_treasury, protocol_treasury),
-                (&recipients.operations, operations),
-            ] {
-                if amount > 0 {
-                    token_client.transfer(&this, to, &amount);
+        // Probe the token contract before sweeping anything into this
+        // contract, so a broken or paused token fails cleanly with nothing
+        // collected.
+        if token_client.try_balance(this).is_err() {
+            if continue_on_token_error {
+                return Ok(FeeHarvestReport {
+                    outcome: TokenHarvestOutcome::Failed,
+                    token: token_address.clone(),
+                    from_payment: 0,
+                    from_escrow: 0,
+                    from_refund: 0,
+                    total: 0,
+                    insurance_pool: 0,
+                    arbitrator_incentive: 0,
+                    protocol_treasury: 0,
+                    operations: 0,
+                });
+            }
+            return Err(Error::FeeHarvestFailed);
+        }
+
+        let from_payment = if payment_fee_token == Some(token_address) {
+            match payment.try_get_accumulated_fees() {
+                Ok(accrued) if accrued > 0 => {
+                    let before = match token_client.try_balance(this) {
+                        Ok(balance) => balance,
+                        Err(_) => {
+                            if continue_on_token_error {
+                                failed = true;
+                                0
+                            } else {
+                                return Err(Error::FeeHarvestFailed);
+                            }
+                        }
+                    };
+                    if failed {
+                        0
+                    } else {
+                        match payment.try_sweep_fees(this, &accrued) {
+                            Ok(Ok(_)) => {
+                                match token_client.try_balance(this) {
+                                    Ok(after) if after - before == accrued => {
+                                        accrued
+                                    }
+                                    Ok(_) => {
+                                        return Err(Error::FeeHarvestNotReceived)
+                                    }
+                                    Err(_) => {
+                                        if continue_on_token_error {
+                                            failed = true;
+                                            accrued
+                                        } else {
+                                            return Err(Error::FeeHarvestFailed);
+                                        }
+                                    }
+                                }
+                            }
+                            _ => {
+                                if continue_on_token_error {
+                                    failed = true;
+                                    0
+                                } else {
+                                    return Err(Error::FeeHarvestFailed);
+                                }
+                            }
+                        }
+                    }
+                }
+                Ok(_) => 0,
+                Err(_) => {
+                    if continue_on_token_error {
+                        failed = true;
+                        0
+                    } else {
+                        return Err(Error::FeeHarvestFailed);
+                    }
                 }
             }
+        } else {
+            0
+        };
 
+        let from_escrow = match escrow.try_get_accumulated_escrow_fees(token_address) {
+            Ok(accrued) if accrued > 0 => {
+                match escrow.try_withdraw_escrow_fees(this, token_address, this, &accrued)
+                {
+                    Ok(Ok(amount)) => amount.max(0),
+                    _ => {
+                        if continue_on_token_error {
+                            failed = true;
+                            0
+                        } else {
+                            return Err(Error::FeeHarvestFailed);
+                        }
+                    }
+                }
+            }
+            Ok(_) => 0,
+            Err(_) => {
+                if continue_on_token_error {
+                    failed = true;
+                    0
+                } else {
+                    return Err(Error::FeeHarvestFailed);
+                }
+            }
+        };
+
+        let from_refund = match refund.try_sweep_protocol_fees(this, token_address, this) {
+            Ok(Ok(amount)) => amount.max(0),
+            _ => {
+                if continue_on_token_error {
+                    failed = true;
+                    0
+                } else {
+                    return Err(Error::FeeHarvestFailed);
+                }
+            }
+        };
+
+        let total = from_payment
+            .checked_add(from_escrow)
+            .and_then(|sum| sum.checked_add(from_refund))
+            .ok_or(Error::ArithmeticOverflow)?;
+        if total <= 0 {
+            return Ok(FeeHarvestReport {
+                outcome: if failed {
+                    TokenHarvestOutcome::Failed
+                } else {
+                    TokenHarvestOutcome::Skipped
+                },
+                token: token_address.clone(),
+                from_payment,
+                from_escrow,
+                from_refund,
+                total: 0,
+                insurance_pool: 0,
+                arbitrator_incentive: 0,
+                protocol_treasury: 0,
+                operations: 0,
+            });
+        }
+
+        let (insurance_pool, arbitrator_incentive, protocol_treasury, operations) =
+            split_harvest(env, total, config)?;
+
+        let mut paid = [0i128; 4];
+        for (index, (to, amount)) in [
+            (&recipients.insurance_pool, insurance_pool),
+            (&recipients.arbitrator_pool, arbitrator_incentive),
+            (&recipients.protocol_treasury, protocol_treasury),
+            (&recipients.operations, operations),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if amount > 0 {
+                match token_client.try_transfer(this, to, &amount) {
+                    Ok(()) => paid[index] = amount,
+                    _ => {
+                        if continue_on_token_error {
+                            failed = true;
+                        } else {
+                            return Err(Error::FeeHarvestFailed);
+                        }
+                    }
+                }
+            }
+        }
+
+        let outcome = if failed {
+            TokenHarvestOutcome::PartialFailure
+        } else {
+            TokenHarvestOutcome::Harvested
+        };
+        if outcome == TokenHarvestOutcome::Harvested {
             ProtocolFeesHarvested {
                 token: token_address.clone(),
                 total,
@@ -2065,21 +2634,21 @@ impl AdminContract {
                 protocol_treasury,
                 operations,
             }
-            .publish(&env);
-
-            reports.push_back(FeeHarvestReport {
-                token: token_address,
-                from_payment,
-                from_escrow,
-                from_refund,
-                total,
-                insurance_pool,
-                arbitrator_incentive,
-                protocol_treasury,
-                operations,
-            });
+            .publish(env);
         }
-        Ok(reports)
+
+        Ok(FeeHarvestReport {
+            outcome,
+            token: token_address.clone(),
+            from_payment,
+            from_escrow,
+            from_refund,
+            total,
+            insurance_pool: paid[0],
+            arbitrator_incentive: paid[1],
+            protocol_treasury: paid[2],
+            operations: paid[3],
+        })
     }
 
     pub fn get_upgrade_proposal(env: Env, proposal_id: u64) -> Result<UpgradeProposal, Error> {
@@ -2700,6 +3269,9 @@ mod test {
             .is_some());
     }
 }
+
+#[cfg(test)]
+mod budget_bench;
 
 #[cfg(test)]
 mod schema_version_test;
