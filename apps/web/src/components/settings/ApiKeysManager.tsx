@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useRef } from 'react'
 import { merchantApi, type ApiKey } from '@/api/merchant'
 import { maskSecret } from '@/utils/validation'
 import { Badge } from '@/components/ui/badge'
+import { ConfirmActionModal } from '@/components/ui/ConfirmActionModal'
 
 export function ApiKeysManager() {
   const [keys, setKeys] = useState<ApiKey[]>([])
@@ -12,7 +13,9 @@ export function ApiKeysManager() {
   const [error, setError] = useState<string | null>(null)
   const [revealedKey, setRevealedKey] = useState<{ id: string; secret: string } | null>(null)
   const [acknowledged, setAcknowledged] = useState(false)
+  const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null)
   const copyTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const deleteTriggerRef = useRef<HTMLButtonElement | null>(null)
 
   const fetchKeys = useCallback(async () => {
     setLoading(true)
@@ -98,15 +101,33 @@ export function ApiKeysManager() {
     }
   }
 
-  const handleDelete = async (id: string) => {
-    if (!window.confirm('Delete this API key? This cannot be undone.')) return
+  const requestDelete = (id: string, trigger: HTMLButtonElement | null) => {
+    deleteTriggerRef.current = trigger
+    setPendingDeleteId(id)
+  }
+
+  const closeDeleteModal = () => {
+    setPendingDeleteId(null)
+    const trigger = deleteTriggerRef.current
+    deleteTriggerRef.current = null
+    if (trigger) {
+      // Restore focus to the triggering Delete button once the dialog unmounts.
+      setTimeout(() => trigger.focus(), 0)
+    }
+  }
+
+  const confirmDelete = async () => {
+    const id = pendingDeleteId
+    if (!id) return
     setLoading(true)
     try {
       await merchantApi.deleteApiKey(id)
       await fetchKeys()
       if (revealedKey?.id === id) clearReveal()
+      closeDeleteModal()
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to delete API key')
+      closeDeleteModal()
     } finally {
       setLoading(false)
     }
@@ -238,7 +259,7 @@ export function ApiKeysManager() {
                         </button>
                         <button
                           className="btn btn-danger btn-sm"
-                          onClick={() => handleDelete(key.id)}
+                          onClick={(e) => requestDelete(key.id, e.currentTarget)}
                           disabled={loading || saving}
                         >
                           Delete
@@ -259,6 +280,17 @@ export function ApiKeysManager() {
           thereafter.
         </div>
       )}
+
+      <ConfirmActionModal
+        open={pendingDeleteId !== null}
+        title="Delete API key"
+        message="Delete this API key? This cannot be undone."
+        confirmLabel="Delete"
+        cancelLabel="Cancel"
+        destructive
+        onConfirm={confirmDelete}
+        onCancel={closeDeleteModal}
+      />
     </section>
   )
 }
