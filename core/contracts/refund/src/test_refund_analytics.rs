@@ -1,14 +1,10 @@
 #![cfg(test)]
 use super::*;
 use soroban_sdk::{
-    testutils::Address as _,
+    testutils::{Address as _, Ledger as _},
     Address, Env, String,
 };
 
-// Disabled: Calls get_refund_analytics_range / get_merchant_refund_analytics,
-// which were never merged. The epoch reason-code tests below cover the
-// analytics that exist.
-#[cfg(any())]
 #[test]
 fn test_bucket_accuracy_and_range_aggregation() {
     let env = Env::default();
@@ -30,6 +26,8 @@ fn test_bucket_accuracy_and_range_aggregation() {
     let contract_id = env.register(RefundContract, ());
     let client = RefundContractClient::new(&env, &contract_id);
     client.initialize(&admin);
+    // Fund the payout pool so process_refund can actually transfer.
+    token_admin.mint(&contract_id, &1_000_000);
 
     // Disable fraud checks to avoid needing a payment contract.
     client.set_fraud_config(
@@ -125,10 +123,6 @@ fn test_bucket_accuracy_and_range_aggregation() {
     assert_eq!(m2.total_amount_refunded, 300);
 }
 
-// Disabled: Calls get_refund_analytics_range / get_merchant_refund_analytics,
-// which were never merged. The epoch reason-code tests below cover the
-// analytics that exist.
-#[cfg(any())]
 #[test]
 fn test_bucket_boundaries() {
     let env = Env::default();
@@ -148,6 +142,8 @@ fn test_bucket_boundaries() {
     let contract_id = env.register(RefundContract, ());
     let client = RefundContractClient::new(&env, &contract_id);
     client.initialize(&admin);
+    // Fund the payout pool so process_refund can actually transfer.
+    token_admin.mint(&contract_id, &1_000_000);
 
     client.set_fraud_config(
         &admin,
