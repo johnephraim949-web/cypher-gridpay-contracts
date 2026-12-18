@@ -795,3 +795,215 @@ fn test_unpause_all_clears_cascade_metadata() {
         .all(|state| !state.paused && state.cascaded_from.is_none()));
     assert_eq!(all_paused(&s), [false, false, false]);
 }
+
+// ── Issue #571: supreme-dispute quorum and arbitrator slashing ─────────────
+
+#[test]
+fn test_resolve_supreme_dispute_rejects_single_admin() {
+    let s = setup();
+    let c = s.client();
+    let single = Vec::from_array(&s.env, [s.admin.clone()]);
+    assert_eq!(
+        c.try_resolve_supreme_dispute(&single, &1, &true, &Vec::new(&s.env)),
+        Err(Ok(Error::InsufficientApprovals))
+    );
+}
+
+#[test]
+fn test_resolve_supreme_dispute_rejects_empty_and_duplicate_signers() {
+    let s = setup();
+    let c = s.client();
+    assert_eq!(
+        c.try_resolve_supreme_dispute(&Vec::new(&s.env), &1, &true, &Vec::new(&s.env)),
+        Err(Ok(Error::InsufficientApprovals))
+    );
+    // Duplicate-signer quorum stuffing: the same admin twice is not a quorum.
+    let stuffed = Vec::from_array(&s.env, [s.admin.clone(), s.admin.clone()]);
+    assert_eq!(
+        c.try_resolve_supreme_dispute(&stuffed, &1, &true, &Vec::new(&s.env)),
+        Err(Ok(Error::DuplicateSigner))
+    );
+}
+
+#[test]
+fn test_resolve_supreme_dispute_rejects_unauthorized_signer() {
+    let s = setup();
+    let c = s.client();
+    let attacker = Address::generate(&s.env);
+    let signers = Vec::from_array(&s.env, [s.admin.clone(), attacker]);
+    assert_eq!(
+        c.try_resolve_supreme_dispute(&signers, &1, &true, &Vec::new(&s.env)),
+        Err(Ok(Error::Unauthorized))
+    );
+}
+
+#[test]
+fn test_resolve_supreme_dispute_caps_slashed_arbitrators() {
+    let s = setup();
+    let c = s.client();
+    let mut many: Vec<Address> = Vec::new(&s.env);
+    for _ in 0..=MAX_SLASH_ARBITRATORS {
+        many.push_back(Address::generate(&s.env));
+    }
+    assert_eq!(
+        c.try_resolve_supreme_dispute(&quorum(&s), &1, &true, &many),
+        Err(Ok(Error::TooManyArbitrators))
+    );
+}
+
+#[test]
+fn test_resolve_supreme_dispute_applies_ruling_and_slashes_stake() {
+    let s = setup();
+    let c = s.client();
+    let refund = RefundContractClient::new(&s.env, &s.refund);
+    let merchant = Address::generate(&s.env);
+    let customer = Address::generate(&s.env);
+    let arbitrator = Address::generate(&s.env);
+
+    let token_contract = s.env.register_stellar_asset_contract_v2(s.pauser.clone());
+    let token_address = token_contract.address();
+    let token_admin = soroban_sdk::token::StellarAssetClient::new(&s.env, &token_address);
+    let token_client = soroban_sdk::token::Client::new(&s.env, &token_address);
+    token_admin.mint(&arbitrator, &5_000);
+
+    // The refund contract's admin identity is the pauser (see setup()).
+    refund.register_arbitrator(&s.pauser, &arbitrator);
+    refund.set_arbitration_stake_config(
+        &s.pauser,
+        &refund::ArbitrationStakeConfig {
+            token: token_address.clone(),
+            amount: 5_000,
+            enabled: true,
+        },
+    );
+    refund.deposit_arbitrator_stake(&arbitrator, &5_000);
+    assert_eq!(refund.get_arbitrator_stake(&arbitrator), 5_000);
+
+    let refund_id = refund.request_refund(
+        &merchant,
+        &1u64,
+        &customer,
+        &1_000i128,
+        &10_000i128,
+        &token_address,
+        &String::from_str(&s.env, "supreme dispute"),
+        &refund::RefundReasonCode::Other,
+        &1_000u64,
+    );
+    refund.reject_refund(
+        &s.pauser,
+        &refund_id,
+        &String::from_str(&s.env, "denied"),
+    );
+    refund.escalate_appeal_to_orchestrator(&refund_id, &customer);
+    assert_eq!(
+        refund.get_refund(&refund_id).status,
+        refund::RefundStatus::EscalatedToSupremeCouncil
+    );
+
+    let slash = Vec::from_array(&s.env, [arbitrator.clone()]);
+    c.resolve_supreme_dispute(&quorum(&s), &refund_id, &true, &slash);
+
+    assert_eq!(
+        refund.get_refund(&refund_id).status,
+        refund::RefundStatus::Approved
+    );
+    // The corrupt arbitrator's full stake was slashed to the customer.
+    assert_eq!(refund.get_arbitrator_stake(&arbitrator), 0);
+    assert_eq!(token_client.balance(&customer), 5_000);
+}
+
+// ── Issue #573: pause-ceiling escape hatch ─────────────────────────────────
+
+#[test]
+fn test_escape_hatch_rejects_premature_activation() {
+    let s = setup();
+    let c = s.client();
+    // Not paused at all.
+    assert_eq!(
+        c.try_activate_escape_hatch(),
+        Err(Ok(Error::EscapeHatchNotReady))
+    );
+    c.emergency_pause_all(&s.pauser, &s.reason());
+    assert!(matches!(
+        c.get_escape_hatch_status(),
+        EscapeState::Paused(_)
+    ));
+    // Paused, but the ceiling has not been reached.
+    assert_eq!(
+        c.try_activate_escape_hatch(),
+        Err(Ok(Error::EscapeHatchNotReady))
+    );
+    assert_eq!(all_paused(&s), [true, true, true]);
+}
+
+#[test]
+fn test_escape_hatch_activates_after_ceiling_and_unlocks_peers() {
+    let s = setup();
+    let c = s.client();
+    c.emergency_pause_all(&s.pauser, &s.reason());
+    // Re-pausing must not reset the ceiling clock.
+    let started = match c.get_escape_hatch_status() {
+        EscapeState::Paused(started) => started,
+        other => panic!("expected Paused, got {other:?}"),
+    };
+    s.env
+        .ledger()
+        .with_mut(|l| l.sequence_number += MAX_PAUSE_CEILING_LEDGERS / 2);
+    c.emergency_pause_all(&s.pauser, &s.reason());
+    assert_eq!(c.get_escape_hatch_status(), EscapeState::Paused(started));
+
+    s.env
+        .ledger()
+        .with_mut(|l| l.sequence_number += MAX_PAUSE_CEILING_LEDGERS / 2);
+    // Permissionless: no signer is supplied.
+    c.activate_escape_hatch();
+    assert!(matches!(
+        c.get_escape_hatch_status(),
+        EscapeState::EscapeActive(_)
+    ));
+    // Peer contracts were notified and unlocked.
+    assert_eq!(all_paused(&s), [false, false, false]);
+    // Idempotent while active.
+    c.activate_escape_hatch();
+    assert!(matches!(
+        c.get_escape_hatch_status(),
+        EscapeState::EscapeActive(_)
+    ));
+}
+
+#[test]
+fn test_escape_hatch_blocks_silent_unpause_until_recovery() {
+    let s = setup();
+    let c = s.client();
+    c.emergency_pause_all(&s.pauser, &s.reason());
+    s.env
+        .ledger()
+        .with_mut(|l| l.sequence_number += MAX_PAUSE_CEILING_LEDGERS);
+    c.activate_escape_hatch();
+
+    assert_eq!(
+        c.try_emergency_unpause_all(&s.pauser),
+        Err(Ok(Error::EscapeHatchActive))
+    );
+    // Only the stored admin may complete recovery.
+    assert_eq!(
+        c.try_complete_escape_recovery(&s.pauser),
+        Err(Ok(Error::Unauthorized))
+    );
+    c.complete_escape_recovery(&s.admin);
+    assert_eq!(c.get_escape_hatch_status(), EscapeState::Normal);
+
+    // A fresh pause/unpause cycle resets the clock cleanly.
+    c.emergency_pause_all(&s.pauser, &s.reason());
+    assert!(matches!(
+        c.get_escape_hatch_status(),
+        EscapeState::Paused(_)
+    ));
+    c.emergency_unpause_all(&s.pauser);
+    assert_eq!(c.get_escape_hatch_status(), EscapeState::Normal);
+    assert_eq!(
+        c.try_activate_escape_hatch(),
+        Err(Ok(Error::EscapeHatchNotReady))
+    );
+}
