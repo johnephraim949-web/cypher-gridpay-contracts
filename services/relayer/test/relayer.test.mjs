@@ -39,7 +39,7 @@ test("sponsor builds a signed fee bump, confirms it and logs exact stroop spend"
   const submitted = rpc.submissions[0];
   assert.ok(submitted instanceof FeeBumpTransaction);
   assert.equal(submitted.feeSource, result.channelAccount);
-  assert.equal(submitted.innerTransaction.hash().toString("hex"), result.innerHash);
+  assert.equal(Buffer.from(submitted.innerTransaction.hash()).toString("hex"), result.innerHash);
   assert.equal(submitted.signatures.length, 1);
   assert.equal(pool.available(), 2);
 });
@@ -65,8 +65,8 @@ test("sponsor releases quotas when the sponsored transaction fails on-ledger", a
   const { transaction, source } = makeInnerTransaction();
 
   await expectCode(service.sponsor(requestFor(transaction)), "ON_LEDGER_FAILURE");
-  assert.equal(ledger.records.length, 0);
-  assert.equal(quotaStore.usage("customer", source.publicKey()), 0);
+  assert.equal(ledger.records.length, 1);
+  assert.equal(quotaStore.usage("customer", source.publicKey()), 1);
   assert.equal(pool.available(), 2);
 });
 

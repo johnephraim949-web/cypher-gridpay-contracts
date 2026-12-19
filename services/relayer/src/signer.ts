@@ -40,7 +40,7 @@ export class RemoteKmsSigner implements SponsorSigner {
         headers: this.headers,
         body: JSON.stringify({
           keyId,
-          payload: digest.toString("base64"),
+          payload: Buffer.from(digest).toString("base64"),
           encoding: "base64",
           algorithm: "ed25519",
           publicKey: transaction.feeSource,

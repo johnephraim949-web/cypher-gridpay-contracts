@@ -102,6 +102,7 @@ export class FakeRpc {
     this.sendResult = overrides.sendResult ?? { status: "PENDING", hash: "hash-1" };
     this.transactionResult = overrides.transactionResult ?? { status: "SUCCESS", resultXdr: "result" };
     this.sendHandler = overrides.sendHandler;
+    this.getTransactionHandler = overrides.getTransactionHandler;
     this.accountHandler = overrides.accountHandler;
   }
 
@@ -119,6 +120,7 @@ export class FakeRpc {
 
   async getTransaction(hash) {
     this.getTransactionCalls.push(hash);
+    if (this.getTransactionHandler !== undefined) return this.getTransactionHandler(hash, this.getTransactionCalls.length);
     return this.transactionResult;
   }
 
