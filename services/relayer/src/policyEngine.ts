@@ -11,11 +11,18 @@ import type {
 } from "./types.js";
 
 interface HostFunctionLike {
-  switch(): { name: string };
-  invokeContract(): {
+  type?: string;
+  switch?(): { name: string };
+  invokeContract?: (() => {
     contractAddress(): { switch(): { name: string }; contractId(): Buffer };
     functionName(): string;
     args(): unknown[];
+  }) | {
+    contractAddress: {
+      type: string;
+      contractId: { value: Uint8Array };
+    };
+    functionName: { toString(): string };
   };
 }
 
@@ -77,25 +84,44 @@ export class PolicyEngine {
           type: invoke.type,
         });
       }
-      if (invoke.func?.switch?.().name !== "hostFunctionTypeInvokeContract") {
+      const hostFunctionType = invoke.func?.switch?.()?.name ?? invoke.func?.type;
+      if (hostFunctionType !== "hostFunctionTypeInvokeContract") {
         throw new PolicyViolationError(
           "DISALLOWED_HOST_FUNCTION",
           "Only contract invocations may be sponsored",
-          { type: invoke.func?.switch?.().name },
+          { type: hostFunctionType },
         );
       }
-      const args = invoke.func.invokeContract();
-      const address = args.contractAddress();
-      if (address.switch().name !== "scAddressTypeContract") {
+      const args = typeof invoke.func.invokeContract === "function"
+        ? invoke.func.invokeContract()
+        : invoke.func.invokeContract;
+      if (args === undefined) {
+        throw new PolicyViolationError("DISALLOWED_HOST_FUNCTION", "Only contract invocations may be sponsored");
+      }
+      const address = typeof (args as { contractAddress?: unknown }).contractAddress === "function"
+        ? (args as { contractAddress(): unknown }).contractAddress()
+        : (args as { contractAddress: unknown }).contractAddress;
+      const addressName = typeof (address as { switch?: unknown }).switch === "function"
+        ? (address as { switch(): { name: string } }).switch().name
+        : (address as { type?: string }).type;
+      if (addressName !== "scAddressTypeContract") {
         throw new PolicyViolationError("UNWHITELISTED_CONTRACT", "Host function target is not a contract address");
       }
-      const contractId = Buffer.from(address.contractId()).toString("hex");
+      let contractBytes: Uint8Array;
+      if (typeof (address as { contractId?: unknown }).contractId === "function") {
+        contractBytes = (address as { contractId(): Uint8Array }).contractId();
+      } else {
+        contractBytes = (address as { contractId: { value: Uint8Array } }).contractId.value;
+      }
+      const contractId = Buffer.from(contractBytes).toString("hex");
       if (!config.allowedContracts.has(normalizeContractId(contractId))) {
         throw new PolicyViolationError("UNWHITELISTED_CONTRACT", "Contract target is not whitelisted", {
           contractId,
         });
       }
-      const entrypoint = String(args.functionName());
+      const entrypoint = typeof (args as { functionName?: unknown }).functionName === "function"
+        ? String((args as { functionName(): unknown }).functionName())
+        : String((args as { functionName: { toString(): string } }).functionName);
       if (!config.allowedEntrypoints.has(entrypoint)) {
         throw new PolicyViolationError("UNAPPROVED_ENTRYPOINT", "Contract entrypoint is not approved", {
           entrypoint,

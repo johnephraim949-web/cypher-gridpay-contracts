@@ -1,6 +1,11 @@
 import { Redis } from "ioredis";
 import { PolicyViolationError } from "./errors.js";
-import type { QuotaReservation, QuotaScope, QuotaStore } from "./types.js";
+import type {
+  QuotaReservation,
+  QuotaReservationState,
+  QuotaScope,
+  QuotaStore,
+} from "./types.js";
 
 interface CounterEntry {
   value: number;
@@ -38,18 +43,43 @@ function quotaKey(prefix: string, scope: QuotaScope, id: string, nowMs: number):
 }
 
 class CountdownReservation implements QuotaReservation {
-  private finished = false;
+  private currentState: QuotaReservationState = "RESERVED";
+  private currentHash?: string;
+
+  get state(): QuotaReservationState {
+    return this.currentState;
+  }
+  get reconciliationHash(): string | undefined {
+    return this.currentHash;
+  }
 
   constructor(private readonly releaseFn: () => Promise<void>) {}
 
   async consume(): Promise<void> {
-    this.finished = true;
+    if (this.currentState === "CONSUMED" || this.currentState === "RELEASED") return;
+    this.currentState = "CONSUMED";
+  }
+
+  async markPendingReconciliation(txHash: string): Promise<void> {
+    if (this.currentState === "CONSUMED" || this.currentState === "RELEASED") return;
+    this.currentState = "PENDING_RECONCILIATION";
+    this.currentHash = txHash;
+  }
+
+  async expire(_txHash?: string): Promise<void> {
+    if (this.currentState === "RELEASED" || this.currentState === "CONSUMED") return;
+    this.currentState = "RELEASED";
+    await this.releaseFn();
   }
 
   async release(): Promise<void> {
-    if (this.finished) return;
-    this.finished = true;
+    if (this.currentState !== "RESERVED") return;
+    this.currentState = "RELEASED";
     await this.releaseFn();
+  }
+
+  get readonlyState(): QuotaReservationState {
+    return this.currentState;
   }
 }
 
@@ -127,9 +157,9 @@ export class RedisQuotaStore implements QuotaStore {
       RESERVE_SCRIPT,
       1,
       key,
+      String(amount),
       String(Math.floor(nextUtcMidnight(nowMs) / 1000)),
       String(this.limitFor(scope)),
-      String(amount),
     );
     if (Number(exceeded) !== 0) {
       throw new PolicyViolationError("QUOTA_EXCEEDED", `Daily ${scope} sponsorship quota exceeded`, {

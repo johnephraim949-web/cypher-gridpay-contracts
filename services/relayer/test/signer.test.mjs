@@ -20,7 +20,7 @@ test("KMS signer requests a signature for the fee source and attaches it", async
   let requestedBody;
   const fetchImpl = async (_url, init) => {
     requestedBody = JSON.parse(String(init.body));
-    return new Response(JSON.stringify({ signature: signature.toString("base64") }), {
+    return new Response(JSON.stringify({ signature: Buffer.from(signature).toString("base64") }), {
       status: 200,
       headers: { "content-type": "application/json" },
     });
