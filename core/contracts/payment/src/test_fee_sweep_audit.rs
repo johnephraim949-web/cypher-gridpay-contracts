@@ -1,7 +1,9 @@
 #![cfg(test)]
 use soroban_sdk::{testutils::Address as _, token, Address, Env, String};
 
-use crate::{Currency, Error, FeatureError, FeeConfig, PaymentContract, PaymentContractClient};
+use crate::{
+    Currency, Error, FeeConfig, PaymentContract, PaymentContractClient, ProposalError,
+};
 
 fn create_completed_payment_with_fee(
     env: &Env,
@@ -49,7 +51,7 @@ fn create_completed_payment_with_fee(
 fn setup() -> (Env, PaymentContractClient<'static>, Address, Address) {
     let env = Env::default();
     env.mock_all_auths();
-    let contract_id = env.register_contract(None, PaymentContract);
+    let contract_id = env.register(PaymentContract, ());
     let client = PaymentContractClient::new(&env, &contract_id);
     let admin = Address::generate(&env);
     let treasury = Address::generate(&env);
@@ -96,17 +98,29 @@ fn test_large_sweep_requires_multisig_approval() {
     let (env, client, admin, _) = setup();
     let recipient = Address::generate(&env);
     client.set_sweep_recipient(&admin, &recipient);
-    client.set_large_payment_threshold(&admin, &100);
 
+    // Accumulate the fee first: setting the large-payment threshold before
+    // completion would (correctly) block `complete_payment` itself.
     create_completed_payment_with_fee(&env, &client, &admin, 10_000);
+    let accumulated = client.get_sweepable_balance();
+    assert!(accumulated > 50, "expected accumulated fees above threshold");
+
+    let second_admin = Address::generate(&env);
+    client.add_admin(&admin, &second_admin);
+    client.update_required_signatures(&admin, &2);
+    client.set_large_payment_threshold(&admin, &50);
 
     let result = client.try_sweep_platform_fees(&admin);
-    match result {
-        Ok(amount) => {
-            assert!(amount > 0);
-        }
-        Err(_) => {}
-    }
+    assert_eq!(
+        result,
+        Err(Ok(Error::Proposal(ProposalError::RequiresMultiSig))),
+        "large sweep should require multisig approval"
+    );
+    assert_eq!(
+        client.get_sweepable_balance(),
+        accumulated,
+        "rejected sweep must not touch accumulated fees"
+    );
 }
 
 #[test]

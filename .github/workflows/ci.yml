@@ -46,6 +46,8 @@ jobs:
           python-version: "3.11"
       - name: Verify error catalog is in sync
         run: python3 scripts/generate-error-catalog.py --check
+      - name: Verify no orphaned Rust test modules
+        run: python3 scripts/check-orphaned-test-modules.py
       - name: Verify Soroban contract ABI snapshots
         run: |
           python3 scripts/check-abi-drift.py --self-test

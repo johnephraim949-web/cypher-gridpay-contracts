@@ -4412,26 +4412,46 @@
                                   ]
                   },
                   {
-                      "name":  "CustomerAnalytics",
-                      "kind":  "struct",
-                      "members":  [
-                                      {
-                                          "name":  "customer",
-                                          "type":  "Address"
-                                      },
-                                      {
-                                          "name":  "total_spent",
-                                          "type":  "i128"
-                                      },
-                                      {
-                                          "name":  "payment_count",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "avg_payment_amount",
-                                          "type":  "i128"
-                                      }
-                                  ]
+                      "name": "CustomerAnalytics",
+                      "kind": "struct",
+                      "members": [
+                          {
+                              "name": "total_payments",
+                              "type": "u64"
+                          },
+                          {
+                              "name": "total_volume",
+                              "type": "i128"
+                          },
+                          {
+                              "name": "total_refunds",
+                              "type": "i128"
+                          },
+                          {
+                              "name": "avg_transaction_size",
+                              "type": "i128"
+                          },
+                          {
+                              "name": "peak_hour",
+                              "type": "u32"
+                          },
+                          {
+                              "name": "top_merchant",
+                              "type": "Option<Address>"
+                          },
+                          {
+                              "name": "top_merchant_volume",
+                              "type": "i128"
+                          },
+                          {
+                              "name": "first_payment_at",
+                              "type": "u64"
+                          },
+                          {
+                              "name": "last_payment_at",
+                              "type": "u64"
+                          }
+                      ]
                   },
                   {
                       "name":  "CustomerDataKey",
@@ -4530,38 +4550,30 @@
                                   ]
                   },
                   {
-                      "name":  "CustomerSpendLimit",
-                      "kind":  "struct",
-                      "members":  [
-                                      {
-                                          "name":  "customer",
-                                          "type":  "Address"
-                                      },
-                                      {
-                                          "name":  "daily_limit",
-                                          "type":  "i128"
-                                      },
-                                      {
-                                          "name":  "monthly_limit",
-                                          "type":  "i128"
-                                      },
-                                      {
-                                          "name":  "daily_spent",
-                                          "type":  "i128"
-                                      },
-                                      {
-                                          "name":  "monthly_spent",
-                                          "type":  "i128"
-                                      },
-                                      {
-                                          "name":  "daily_reset_at",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "monthly_reset_at",
-                                          "type":  "u64"
-                                      }
-                                  ]
+                      "name": "CustomerSpendLimit",
+                      "kind": "struct",
+                      "members": [
+                          {
+                              "name": "customer",
+                              "type": "Address"
+                          },
+                          {
+                              "name": "limit_amount",
+                              "type": "i128"
+                          },
+                          {
+                              "name": "period_seconds",
+                              "type": "u64"
+                          },
+                          {
+                              "name": "used",
+                              "type": "i128"
+                          },
+                          {
+                              "name": "period_start",
+                              "type": "u64"
+                          }
+                      ]
                   },
                   {
                       "name":  "DataKey",
@@ -4885,30 +4897,30 @@
                                   ]
                   },
                   {
-                      "name":  "FeeSweepRecord",
-                      "kind":  "struct",
-                      "members":  [
-                                      {
-                                          "name":  "sweep_id",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "token",
-                                          "type":  "Address"
-                                      },
-                                      {
-                                          "name":  "amount",
-                                          "type":  "i128"
-                                      },
-                                      {
-                                          "name":  "recipient",
-                                          "type":  "Address"
-                                      },
-                                      {
-                                          "name":  "swept_at",
-                                          "type":  "u64"
-                                      }
-                                  ]
+                      "name": "FeeSweepRecord",
+                      "kind": "struct",
+                      "members": [
+                          {
+                              "name": "sweep_id",
+                              "type": "u64"
+                          },
+                          {
+                              "name": "amount",
+                              "type": "i128"
+                          },
+                          {
+                              "name": "token",
+                              "type": "Address"
+                          },
+                          {
+                              "name": "recipient",
+                              "type": "Address"
+                          },
+                          {
+                              "name": "swept_at",
+                              "type": "u64"
+                          }
+                      ]
                   },
                   {
                       "name":  "FeeTier",
@@ -4972,18 +4984,22 @@
                                   ]
                   },
                   {
-                      "name":  "FinalityConfig",
-                      "kind":  "struct",
-                      "members":  [
-                                      {
-                                          "name":  "settlement_delay_seconds",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "active",
-                                          "type":  "bool"
-                                      }
-                                  ]
+                      "name": "FinalityConfig",
+                      "kind": "struct",
+                      "members": [
+                          {
+                              "name": "delay_seconds",
+                              "type": "u64"
+                          },
+                          {
+                              "name": "min_amount_threshold",
+                              "type": "i128"
+                          },
+                          {
+                              "name": "active",
+                              "type": "bool"
+                          }
+                      ]
                   },
                   {
                       "name":  "FinalityFlag",
@@ -5090,26 +5106,26 @@
                                   ]
                   },
                   {
-                      "name":  "LineItem",
-                      "kind":  "struct",
-                      "members":  [
-                                      {
-                                          "name":  "description",
-                                          "type":  "String"
-                                      },
-                                      {
-                                          "name":  "quantity",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "unit_price",
-                                          "type":  "i128"
-                                      },
-                                      {
-                                          "name":  "amount",
-                                          "type":  "i128"
-                                      }
-                                  ]
+                      "name": "LineItem",
+                      "kind": "struct",
+                      "members": [
+                          {
+                              "name": "description_hash",
+                              "type": "BytesN<32>"
+                          },
+                          {
+                              "name": "quantity",
+                              "type": "u32"
+                          },
+                          {
+                              "name": "unit_price",
+                              "type": "i128"
+                          },
+                          {
+                              "name": "amount",
+                              "type": "i128"
+                          }
+                      ]
                   },
                   {
                       "name":  "LoyaltyConfig",
@@ -5134,26 +5150,34 @@
                                   ]
                   },
                   {
-                      "name":  "MerchantAnalytics",
-                      "kind":  "struct",
-                      "members":  [
-                                      {
-                                          "name":  "merchant",
-                                          "type":  "Address"
-                                      },
-                                      {
-                                          "name":  "total_revenue",
-                                          "type":  "i128"
-                                      },
-                                      {
-                                          "name":  "payment_count",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "avg_payment_amount",
-                                          "type":  "i128"
-                                      }
-                                  ]
+                      "name": "MerchantAnalytics",
+                      "kind": "struct",
+                      "members": [
+                          {
+                              "name": "total_payments",
+                              "type": "u64"
+                          },
+                          {
+                              "name": "total_volume",
+                              "type": "i128"
+                          },
+                          {
+                              "name": "total_completed",
+                              "type": "u64"
+                          },
+                          {
+                              "name": "total_cancelled",
+                              "type": "u64"
+                          },
+                          {
+                              "name": "total_refunded",
+                              "type": "u64"
+                          },
+                          {
+                              "name": "total_refunded_volume",
+                              "type": "i128"
+                          }
+                      ]
                   },
                   {
                       "name":  "MerchantDataKey",
@@ -5564,44 +5588,60 @@
                                   ]
                   },
                   {
-                      "name":  "PauseHistory",
-                      "kind":  "struct",
-                      "members":  [
-                                      {
-                                          "name":  "paused_at",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "paused_until",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "paused_functions",
-                                          "type":  "Vec\u003cString\u003e"
-                                      },
-                                      {
-                                          "name":  "reason",
-                                          "type":  "String"
-                                      }
-                                  ]
+                      "name": "PauseHistory",
+                      "kind": "struct",
+                      "members": [
+                          {
+                              "name": "index",
+                              "type": "u64"
+                          },
+                          {
+                              "name": "function_name",
+                              "type": "String"
+                          },
+                          {
+                              "name": "paused",
+                              "type": "bool"
+                          },
+                          {
+                              "name": "changed_by",
+                              "type": "Address"
+                          },
+                          {
+                              "name": "changed_at",
+                              "type": "u64"
+                          },
+                          {
+                              "name": "reason",
+                              "type": "String"
+                          }
+                      ]
                   },
                   {
-                      "name":  "PauseState",
-                      "kind":  "struct",
-                      "members":  [
-                                      {
-                                          "name":  "contract_paused",
-                                          "type":  "bool"
-                                      },
-                                      {
-                                          "name":  "paused_at",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "paused_functions",
-                                          "type":  "Vec\u003cString\u003e"
-                                      }
-                                  ]
+                      "name": "PauseState",
+                      "kind": "struct",
+                      "members": [
+                          {
+                              "name": "globally_paused",
+                              "type": "bool"
+                          },
+                          {
+                              "name": "paused_functions",
+                              "type": "Vec<String>"
+                          },
+                          {
+                              "name": "paused_at",
+                              "type": "u64"
+                          },
+                          {
+                              "name": "paused_by",
+                              "type": "Address"
+                          },
+                          {
+                              "name": "pause_reason",
+                              "type": "String"
+                          }
+                      ]
                   },
                   {
                       "name":  "Payment",
@@ -5658,26 +5698,42 @@
                                   ]
                   },
                   {
-                      "name":  "PaymentAnalytics",
-                      "kind":  "struct",
-                      "members":  [
-                                      {
-                                          "name":  "total_payments",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "total_volume",
-                                          "type":  "i128"
-                                      },
-                                      {
-                                          "name":  "average_payment",
-                                          "type":  "i128"
-                                      },
-                                      {
-                                          "name":  "failed_payments",
-                                          "type":  "u64"
-                                      }
-                                  ]
+                      "name": "PaymentAnalytics",
+                      "kind": "struct",
+                      "members": [
+                          {
+                              "name": "total_payments_created",
+                              "type": "u64"
+                          },
+                          {
+                              "name": "total_payments_completed",
+                              "type": "u64"
+                          },
+                          {
+                              "name": "total_payments_cancelled",
+                              "type": "u64"
+                          },
+                          {
+                              "name": "total_payments_refunded",
+                              "type": "u64"
+                          },
+                          {
+                              "name": "total_volume",
+                              "type": "i128"
+                          },
+                          {
+                              "name": "total_refunded_volume",
+                              "type": "i128"
+                          },
+                          {
+                              "name": "unique_customers",
+                              "type": "u64"
+                          },
+                          {
+                              "name": "unique_merchants",
+                              "type": "u64"
+                          }
+                      ]
                   },
                   {
                       "name":  "PaymentChannel",
@@ -5860,44 +5916,72 @@
                                   ]
                   },
                   {
-                      "name":  "PaymentMemo",
-                      "kind":  "struct",
-                      "members":  [
-                                      {
-                                          "name":  "payment_id",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "version",
-                                          "type":  "u32"
-                                      },
-                                      {
-                                          "name":  "memo",
-                                          "type":  "String"
-                                      },
-                                      {
-                                          "name":  "updated_at",
-                                          "type":  "u64"
-                                      }
-                                  ]
+                      "name": "PaymentMemo",
+                      "kind": "struct",
+                      "members": [
+                          {
+                              "name": "payment_id",
+                              "type": "u64"
+                          },
+                          {
+                              "name": "memo_ref",
+                              "type": "String"
+                          },
+                          {
+                              "name": "memo_hash",
+                              "type": "BytesN<32>"
+                          },
+                          {
+                              "name": "reference_hash",
+                              "type": "BytesN<32>"
+                          },
+                          {
+                              "name": "created_at",
+                              "type": "u64"
+                          },
+                          {
+                              "name": "updated_at",
+                              "type": "u64"
+                          },
+                          {
+                              "name": "version",
+                              "type": "u32"
+                          },
+                          {
+                              "name": "created_by",
+                              "type": "Address"
+                          }
+                      ]
                   },
                   {
-                      "name":  "PaymentMetadata",
-                      "kind":  "struct",
-                      "members":  [
-                                      {
-                                          "name":  "payment_id",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "key",
-                                          "type":  "String"
-                                      },
-                                      {
-                                          "name":  "value",
-                                          "type":  "String"
-                                      }
-                                  ]
+                      "name": "PaymentMetadata",
+                      "kind": "struct",
+                      "members": [
+                          {
+                              "name": "payment_id",
+                              "type": "u64"
+                          },
+                          {
+                              "name": "content_ref",
+                              "type": "String"
+                          },
+                          {
+                              "name": "content_hash",
+                              "type": "BytesN<32>"
+                          },
+                          {
+                              "name": "encrypted",
+                              "type": "bool"
+                          },
+                          {
+                              "name": "updated_at",
+                              "type": "u64"
+                          },
+                          {
+                              "name": "version",
+                              "type": "u32"
+                          }
+                      ]
                   },
                   {
                       "name":  "PaymentSplitConfig",
@@ -6197,1282 +6281,38 @@
                                   ]
                   },
                   {
-                      "name":  "RebatePool",
-                      "kind":  "struct",
-                      "members":  [
-                                      {
-                                          "name":  "pool_id",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "sponsor",
-                                          "type":  "Address"
-                                      },
-                                      {
-                                          "name":  "token",
-                                          "type":  "Address"
-                                      },
-                                      {
-                                          "name":  "merkle_root",
-                                          "type":  "BytesN\u003c32\u003e"
-                                      },
-                                      {
-                                          "name":  "total_funded",
-                                          "type":  "i128"
-                                      },
-                                      {
-                                          "name":  "total_claimed",
-                                          "type":  "i128"
-                                      },
-                                      {
-                                          "name":  "expires_at",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "beneficiary",
-                                          "type":  "Address"
-                                      },
-                                      {
-                                          "name":  "mode",
-                                          "type":  "RoundingMode"
-                                      },
-                                      {
-                                          "name":  "max_addon_amount",
-                                          "type":  "i128"
-                                      },
-                                      {
-                                          "name":  "enabled",
-                                          "type":  "bool"
-                                      },
-                                      {
-                                          "name":  "period_seconds",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "ends_at",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "converted",
-                                          "type":  "bool"
-                                      },
-                                      {
-                                          "name":  "locked_conversion_amount",
-                                          "type":  "i128"
-                                      },
-                                      {
-                                          "name":  "notice_emitted_at",
-                                          "type":  "Option\u003cu64\u003e"
-                                      },
-                                      {
-                                          "name":  "min_notice_lead_secs",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "post_trial_cancel_grace_secs",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "conversion_charge_amount",
-                                          "type":  "Option\u003ci128\u003e"
-                                      },
-                                      {
-                                          "name":  "conversion_charged_at",
-                                          "type":  "Option\u003cu64\u003e"
-                                      },
-                                      {
-                                          "name":  "post_conversion_usage_units",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "conversion_charge_reversed",
-                                          "type":  "bool"
-                                      },
-                                      {
-                                          "name":  "last_paused_at",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "total_pause_duration",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "proration_enabled",
-                                          "type":  "bool"
-                                      },
-                                      {
-                                          "name":  "id",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "customer",
-                                          "type":  "Address"
-                                      },
-                                      {
-                                          "name":  "merchant",
-                                          "type":  "Address"
-                                      },
-                                      {
-                                          "name":  "amount",
-                                          "type":  "i128"
-                                      },
-                                      {
-                                          "name":  "token",
-                                          "type":  "Address"
-                                      },
-                                      {
-                                          "name":  "currency",
-                                          "type":  "Currency"
-                                      },
-                                      {
-                                          "name":  "interval",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "duration",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "status",
-                                          "type":  "SubscriptionStatus"
-                                      },
-                                      {
-                                          "name":  "created_at",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "next_payment_at",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "ends_at",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "payment_count",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "retry_count",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "max_retries",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "metadata",
-                                          "type":  "String"
-                                      },
-                                      {
-                                          "name":  "trial_data",
-                                          "type":  "SubscriptionTrialData"
-                                      },
-                                      {
-                                          "name":  "pause_data",
-                                          "type":  "SubscriptionPauseData"
-                                      },
-                                      {
-                                          "name":  "initial_backoff_seconds",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "max_retries",
-                                          "type":  "u32"
-                                      },
-                                      {
-                                          "name":  "subscription_id",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "retry_count",
-                                          "type":  "u32"
-                                      },
-                                      {
-                                          "name":  "next_retry_at",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "backoff_seconds",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "max_retries",
-                                          "type":  "u32"
-                                      },
-                                      {
-                                          "name":  "last_failed_at",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "id",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "customer",
-                                          "type":  "Address"
-                                      },
-                                      {
-                                          "name":  "merchant",
-                                          "type":  "Address"
-                                      },
-                                      {
-                                          "name":  "amount",
-                                          "type":  "i128"
-                                      },
-                                      {
-                                          "name":  "token",
-                                          "type":  "Address"
-                                      },
-                                      {
-                                          "name":  "currency",
-                                          "type":  "Currency"
-                                      },
-                                      {
-                                          "name":  "status",
-                                          "type":  "PaymentStatus"
-                                      },
-                                      {
-                                          "name":  "created_at",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "expires_at",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "metadata",
-                                          "type":  "String"
-                                      },
-                                      {
-                                          "name":  "notes",
-                                          "type":  "String"
-                                      },
-                                      {
-                                          "name":  "refunded_amount",
-                                          "type":  "i128"
-                                      },
-                                      {
-                                          "name":  "payment_id",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "installment_number",
-                                          "type":  "u32"
-                                      },
-                                      {
-                                          "name":  "amount_paid",
-                                          "type":  "i128"
-                                      },
-                                      {
-                                          "name":  "total_amount",
-                                          "type":  "i128"
-                                      },
-                                      {
-                                          "name":  "remaining",
-                                          "type":  "i128"
-                                      },
-                                      {
-                                          "name":  "paid_at",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "payer",
-                                          "type":  "Address"
-                                      },
-                                      {
-                                          "name":  "merchant",
-                                          "type":  "Address"
-                                      },
-                                      {
-                                          "name":  "token",
-                                          "type":  "Address"
-                                      },
-                                      {
-                                          "name":  "frequency",
-                                          "type":  "PayoutFrequency"
-                                      },
-                                      {
-                                          "name":  "next_payout_at",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "accumulated",
-                                          "type":  "i128"
-                                      },
-                                      {
-                                          "name":  "max_payments_per_window",
-                                          "type":  "u32"
-                                      },
-                                      {
-                                          "name":  "window_duration",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "max_payment_amount",
-                                          "type":  "i128"
-                                      },
-                                      {
-                                          "name":  "max_daily_volume",
-                                          "type":  "i128"
-                                      },
-                                      {
-                                          "name":  "address",
-                                          "type":  "Address"
-                                      },
-                                      {
-                                          "name":  "payment_count",
-                                          "type":  "u32"
-                                      },
-                                      {
-                                          "name":  "window_start",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "daily_volume",
-                                          "type":  "i128"
-                                      },
-                                      {
-                                          "name":  "last_payment_at",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "flagged",
-                                          "type":  "bool"
-                                      },
-                                      {
-                                          "name":  "merchant",
-                                          "type":  "Address"
-                                      },
-                                      {
-                                          "name":  "max_transactions_per_hour",
-                                          "type":  "u32"
-                                      },
-                                      {
-                                          "name":  "max_amount_per_hour",
-                                          "type":  "i128"
-                                      },
-                                      {
-                                          "name":  "current_transactions",
-                                          "type":  "u32"
-                                      },
-                                      {
-                                          "name":  "current_amount",
-                                          "type":  "i128"
-                                      },
-                                      {
-                                          "name":  "window_start",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "level",
-                                          "type":  "MerchantVerificationLevel"
-                                      },
-                                      {
-                                          "name":  "tx_per_period",
-                                          "type":  "u32"
-                                      },
-                                      {
-                                          "name":  "volume_limit",
-                                          "type":  "i128"
-                                      },
-                                      {
-                                          "name":  "payment_id",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "escrow_id",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "escrow_contract",
-                                          "type":  "Address"
-                                      },
-                                      {
-                                          "name":  "auto_release_on_complete",
-                                          "type":  "bool"
-                                      },
-                                      {
-                                          "name":  "payment_id",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "raised_by",
-                                          "type":  "Address"
-                                      },
-                                      {
-                                          "name":  "reason",
-                                          "type":  "String"
-                                      },
-                                      {
-                                          "name":  "raised_at",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "resolved",
-                                          "type":  "bool"
-                                      },
-                                      {
-                                          "name":  "resolved_at",
-                                          "type":  "Option\u003cu64\u003e"
-                                      },
-                                      {
-                                          "name":  "favor_customer",
-                                          "type":  "Option\u003cbool\u003e"
-                                      },
-                                      {
-                                          "name":  "payment_id",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "condition",
-                                          "type":  "ConditionType"
-                                      },
-                                      {
-                                          "name":  "condition_met",
-                                          "type":  "bool"
-                                      },
-                                      {
-                                          "name":  "evaluated_at",
-                                          "type":  "Option\u003cu64\u003e"
-                                      },
-                                      {
-                                          "name":  "merchant",
-                                          "type":  "Address"
-                                      },
-                                      {
-                                          "name":  "escrow_bps",
-                                          "type":  "u32"
-                                      },
-                                      {
-                                          "name":  "min_amount",
-                                          "type":  "i128"
-                                      },
-                                      {
-                                          "name":  "token",
-                                          "type":  "Address"
-                                      },
-                                      {
-                                          "name":  "active",
-                                          "type":  "bool"
-                                      },
-                                      {
-                                          "name":  "escrow_contract",
-                                          "type":  "Address"
-                                      },
-                                      {
-                                          "name":  "payment_id",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "customer",
-                                          "type":  "Address"
-                                      },
-                                      {
-                                          "name":  "merchant",
-                                          "type":  "Address"
-                                      },
-                                      {
-                                          "name":  "token",
-                                          "type":  "Address"
-                                      },
-                                      {
-                                          "name":  "amount",
-                                          "type":  "i128"
-                                      },
-                                      {
-                                          "name":  "scheduled_at",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "executed",
-                                          "type":  "bool"
-                                      },
-                                      {
-                                          "name":  "cancelled",
-                                          "type":  "bool"
-                                      },
-                                      {
-                                          "name":  "oracle_address",
-                                          "type":  "Address"
-                                      },
-                                      {
-                                          "name":  "currency",
-                                          "type":  "Currency"
-                                      },
-                                      {
-                                          "name":  "price_feed_id",
-                                          "type":  "BytesN\u003c32\u003e"
-                                      },
-                                      {
-                                          "name":  "max_staleness_seconds",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "enabled",
-                                          "type":  "bool"
-                                      },
-                                      {
-                                          "name":  "base_fee_bps",
-                                          "type":  "u32"
-                                      },
-                                      {
-                                          "name":  "large_amount_threshold",
-                                          "type":  "i128"
-                                      },
-                                      {
-                                          "name":  "large_amount_surcharge_bps",
-                                          "type":  "u32"
-                                      },
-                                      {
-                                          "name":  "new_customer_surcharge_bps",
-                                          "type":  "u32"
-                                      },
-                                      {
-                                          "name":  "high_risk_currency_surcharge",
-                                          "type":  "u32"
-                                      },
-                                      {
-                                          "name":  "settlement_delay_seconds",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "active",
-                                          "type":  "bool"
-                                      },
-                                      {
-                                          "name":  "bucket_start",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "bucket_end",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "total_payments",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "total_volume",
-                                          "type":  "i128"
-                                      },
-                                      {
-                                          "name":  "total_refunds",
-                                          "type":  "i128"
-                                      },
-                                      {
-                                          "name":  "failed_count",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "total_payments",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "total_volume",
-                                          "type":  "i128"
-                                      },
-                                      {
-                                          "name":  "average_payment",
-                                          "type":  "i128"
-                                      },
-                                      {
-                                          "name":  "failed_payments",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "merchant",
-                                          "type":  "Address"
-                                      },
-                                      {
-                                          "name":  "total_revenue",
-                                          "type":  "i128"
-                                      },
-                                      {
-                                          "name":  "payment_count",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "avg_payment_amount",
-                                          "type":  "i128"
-                                      },
-                                      {
-                                          "name":  "customer",
-                                          "type":  "Address"
-                                      },
-                                      {
-                                          "name":  "total_spent",
-                                          "type":  "i128"
-                                      },
-                                      {
-                                          "name":  "payment_count",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "avg_payment_amount",
-                                          "type":  "i128"
-                                      },
-                                      {
-                                          "name":  "contract_paused",
-                                          "type":  "bool"
-                                      },
-                                      {
-                                          "name":  "paused_at",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "paused_functions",
-                                          "type":  "Vec\u003cString\u003e"
-                                      },
-                                      {
-                                          "name":  "paused_at",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "paused_until",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "paused_functions",
-                                          "type":  "Vec\u003cString\u003e"
-                                      },
-                                      {
-                                          "name":  "reason",
-                                          "type":  "String"
-                                      },
-                                      {
-                                          "name":  "points_per_unit",
-                                          "type":  "u32"
-                                      },
-                                      {
-                                          "name":  "redemption_rate",
-                                          "type":  "u32"
-                                      },
-                                      {
-                                          "name":  "expiry_seconds",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "active",
-                                          "type":  "bool"
-                                      },
-                                      {
-                                          "name":  "customer",
-                                          "type":  "Address"
-                                      },
-                                      {
-                                          "name":  "points",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "last_updated",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "expires_at",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "customer",
-                                          "type":  "Address"
-                                      },
-                                      {
-                                          "name":  "daily_limit",
-                                          "type":  "i128"
-                                      },
-                                      {
-                                          "name":  "monthly_limit",
-                                          "type":  "i128"
-                                      },
-                                      {
-                                          "name":  "daily_spent",
-                                          "type":  "i128"
-                                      },
-                                      {
-                                          "name":  "monthly_spent",
-                                          "type":  "i128"
-                                      },
-                                      {
-                                          "name":  "daily_reset_at",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "monthly_reset_at",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "admins",
-                                          "type":  "Vec\u003cAddress\u003e"
-                                      },
-                                      {
-                                          "name":  "required_signatures",
-                                          "type":  "u32"
-                                      },
-                                      {
-                                          "name":  "total_admins",
-                                          "type":  "u32"
-                                      },
-                                      {
-                                          "name":  "proposal_ttl",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "id",
-                                          "type":  "String"
-                                      },
-                                      {
-                                          "name":  "proposer",
-                                          "type":  "Address"
-                                      },
-                                      {
-                                          "name":  "action_type",
-                                          "type":  "ActionType"
-                                      },
-                                      {
-                                          "name":  "target",
-                                          "type":  "Address"
-                                      },
-                                      {
-                                          "name":  "data",
-                                          "type":  "Bytes"
-                                      },
-                                      {
-                                          "name":  "approvals",
-                                          "type":  "Vec\u003cAddress\u003e"
-                                      },
-                                      {
-                                          "name":  "approval_count",
-                                          "type":  "u32"
-                                      },
-                                      {
-                                          "name":  "executed",
-                                          "type":  "bool"
-                                      },
-                                      {
-                                          "name":  "rejected",
-                                          "type":  "bool"
-                                      },
-                                      {
-                                          "name":  "created_at",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "expires_at",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "payment_id",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "approvals",
-                                          "type":  "Vec\u003cAddress\u003e"
-                                      },
-                                      {
-                                          "name":  "required",
-                                          "type":  "u32"
-                                      },
-                                      {
-                                          "name":  "proposed_at",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "expires_at",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "executed",
-                                          "type":  "bool"
-                                      },
-                                      {
-                                          "name":  "customer",
-                                          "type":  "Address"
-                                      },
-                                      {
-                                          "name":  "merchant",
-                                          "type":  "Address"
-                                      },
-                                      {
-                                          "name":  "amount",
-                                          "type":  "i128"
-                                      },
-                                      {
-                                          "name":  "token",
-                                          "type":  "Address"
-                                      },
-                                      {
-                                          "name":  "currency",
-                                          "type":  "Currency"
-                                      },
-                                      {
-                                          "name":  "expiration_duration",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "metadata",
-                                          "type":  "String"
-                                      },
-                                      {
-                                          "name":  "payment_id",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "success",
-                                          "type":  "bool"
-                                      },
-                                      {
-                                          "name":  "error_code",
-                                          "type":  "Option\u003cu32\u003e"
-                                      },
-                                      {
-                                          "name":  "fee_bps",
-                                          "type":  "u32"
-                                      },
-                                      {
-                                          "name":  "min_fee",
-                                          "type":  "i128"
-                                      },
-                                      {
-                                          "name":  "max_fee",
-                                          "type":  "i128"
-                                      },
-                                      {
-                                          "name":  "treasury",
-                                          "type":  "Address"
-                                      },
-                                      {
-                                          "name":  "fee_token",
-                                          "type":  "Address"
-                                      },
-                                      {
-                                          "name":  "active",
-                                          "type":  "bool"
-                                      },
-                                      {
-                                          "name":  "merchant",
-                                          "type":  "Address"
-                                      },
-                                      {
-                                          "name":  "total_fees_paid",
-                                          "type":  "i128"
-                                      },
-                                      {
-                                          "name":  "total_volume",
-                                          "type":  "i128"
-                                      },
-                                      {
-                                          "name":  "fee_tier",
-                                          "type":  "FeeTier"
-                                      },
-                                      {
-                                          "name":  "tier_volume_baseline",
-                                          "type":  "i128"
-                                      },
-                                      {
-                                          "name":  "merchant",
-                                          "type":  "Address"
-                                      },
-                                      {
-                                          "name":  "waiver_bps",
-                                          "type":  "u32"
-                                      },
-                                      {
-                                          "name":  "campaign_id",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "max_total_waived_fee",
-                                          "type":  "i128"
-                                      },
-                                      {
-                                          "name":  "accumulated_waived_fee",
-                                          "type":  "i128"
-                                      },
-                                      {
-                                          "name":  "max_uses_per_address",
-                                          "type":  "u32"
-                                      },
-                                      {
-                                          "name":  "valid_from",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "valid_until",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "reason",
-                                          "type":  "String"
-                                      },
-                                      {
-                                          "name":  "granted_by",
-                                          "type":  "Address"
-                                      },
-                                      {
-                                          "name":  "threshold_volume",
-                                          "type":  "i128"
-                                      },
-                                      {
-                                          "name":  "rebate_bps",
-                                          "type":  "u32"
-                                      },
-                                      {
-                                          "name":  "rebate_period_seconds",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "active",
-                                          "type":  "bool"
-                                      },
-                                      {
-                                          "name":  "merchant",
-                                          "type":  "Address"
-                                      },
-                                      {
-                                          "name":  "accrued_rebate",
-                                          "type":  "i128"
-                                      },
-                                      {
-                                          "name":  "period_start",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "period_volume",
-                                          "type":  "i128"
-                                      },
-                                      {
-                                          "name":  "vault_id",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "owner",
-                                          "type":  "Address"
-                                      },
-                                      {
-                                          "name":  "merchant",
-                                          "type":  "Option\u003cAddress\u003e"
-                                      },
-                                      {
-                                          "name":  "token",
-                                          "type":  "Address"
-                                      },
-                                      {
-                                          "name":  "balance",
-                                          "type":  "i128"
-                                      },
-                                      {
-                                          "name":  "expires_at",
-                                          "type":  "Option\u003cu64\u003e"
-                                      },
-                                      {
-                                          "name":  "transferable",
-                                          "type":  "bool"
-                                      },
-                                      {
-                                          "name":  "channel_id",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "customer",
-                                          "type":  "Address"
-                                      },
-                                      {
-                                          "name":  "merchant",
-                                          "type":  "Address"
-                                      },
-                                      {
-                                          "name":  "token",
-                                          "type":  "Address"
-                                      },
-                                      {
-                                          "name":  "deposited",
-                                          "type":  "i128"
-                                      },
-                                      {
-                                          "name":  "settled",
-                                          "type":  "i128"
-                                      },
-                                      {
-                                          "name":  "settled_nonce",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "open",
-                                          "type":  "bool"
-                                      },
-                                      {
-                                          "name":  "expires_at",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "customer_pk",
-                                          "type":  "BytesN\u003c32\u003e"
-                                      },
-                                      {
-                                          "name":  "address",
-                                          "type":  "Address"
-                                      },
-                                      {
-                                          "name":  "share_bps",
-                                          "type":  "u32"
-                                      },
-                                      {
-                                          "name":  "payment_id",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "recipients",
-                                          "type":  "Vec\u003cSplitRecipient\u003e"
-                                      },
-                                      {
-                                          "name":  "executed",
-                                          "type":  "bool"
-                                      },
-                                      {
-                                          "name":  "sweep_id",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "token",
-                                          "type":  "Address"
-                                      },
-                                      {
-                                          "name":  "amount",
-                                          "type":  "i128"
-                                      },
-                                      {
-                                          "name":  "recipient",
-                                          "type":  "Address"
-                                      },
-                                      {
-                                          "name":  "swept_at",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "subscription_id",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "merchant",
-                                          "type":  "Address"
-                                      },
-                                      {
-                                          "name":  "customer",
-                                          "type":  "Address"
-                                      },
-                                      {
-                                          "name":  "token",
-                                          "type":  "Address"
-                                      },
-                                      {
-                                          "name":  "price_per_unit",
-                                          "type":  "i128"
-                                      },
-                                      {
-                                          "name":  "unit_name",
-                                          "type":  "String"
-                                      },
-                                      {
-                                          "name":  "accumulated_units",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "billing_cap",
-                                          "type":  "Option\u003ci128\u003e"
-                                      },
-                                      {
-                                          "name":  "last_reset_at",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "max_units_per_period",
-                                          "type":  "Option\u003cu64\u003e"
-                                      },
-                                      {
-                                          "name":  "accumulated_cost",
-                                          "type":  "i128"
-                                      },
-                                      {
-                                          "name":  "group_id",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "merchant",
-                                          "type":  "Address"
-                                      },
-                                      {
-                                          "name":  "created_at",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "member_count",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "merchant",
-                                          "type":  "Address"
-                                      },
-                                      {
-                                          "name":  "forward_to",
-                                          "type":  "Address"
-                                      },
-                                      {
-                                          "name":  "forward_bps",
-                                          "type":  "u32"
-                                      },
-                                      {
-                                          "name":  "active",
-                                          "type":  "bool"
-                                      },
-                                      {
-                                          "name":  "from",
-                                          "type":  "Address"
-                                      },
-                                      {
-                                          "name":  "to",
-                                          "type":  "Address"
-                                      },
-                                      {
-                                          "name":  "priority",
-                                          "type":  "u32"
-                                      },
-                                      {
-                                          "name":  "active",
-                                          "type":  "bool"
-                                      },
-                                      {
-                                          "name":  "fee_bps",
-                                          "type":  "u32"
-                                      },
-                                      {
-                                          "name":  "description",
-                                          "type":  "String"
-                                      },
-                                      {
-                                          "name":  "quantity",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "unit_price",
-                                          "type":  "i128"
-                                      },
-                                      {
-                                          "name":  "amount",
-                                          "type":  "i128"
-                                      },
-                                      {
-                                          "name":  "invoice_id",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "payment_id",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "items",
-                                          "type":  "Vec\u003cLineItem\u003e"
-                                      },
-                                      {
-                                          "name":  "subtotal",
-                                          "type":  "i128"
-                                      },
-                                      {
-                                          "name":  "tax",
-                                          "type":  "i128"
-                                      },
-                                      {
-                                          "name":  "total",
-                                          "type":  "i128"
-                                      },
-                                      {
-                                          "name":  "issued_at",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "payment_id",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "key",
-                                          "type":  "String"
-                                      },
-                                      {
-                                          "name":  "value",
-                                          "type":  "String"
-                                      },
-                                      {
-                                          "name":  "payment_id",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "version",
-                                          "type":  "u32"
-                                      },
-                                      {
-                                          "name":  "memo",
-                                          "type":  "String"
-                                      },
-                                      {
-                                          "name":  "updated_at",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "storefront_id",
-                                          "type":  "Symbol"
-                                      },
-                                      {
-                                          "name":  "parent_merchant",
-                                          "type":  "Address"
-                                      },
-                                      {
-                                          "name":  "payout_destination",
-                                          "type":  "Address"
-                                      },
-                                      {
-                                          "name":  "active",
-                                          "type":  "bool"
-                                      },
-                                      {
-                                          "name":  "parent_merchant",
-                                          "type":  "Address"
-                                      },
-                                      {
-                                          "name":  "storefront_id",
-                                          "type":  "Symbol"
-                                      },
-                                      {
-                                          "name":  "start_minute_utc",
-                                          "type":  "u32"
-                                      },
-                                      {
-                                          "name":  "end_minute_utc",
-                                          "type":  "u32"
-                                      },
-                                      {
-                                          "name":  "rate_per_unit",
-                                          "type":  "i128"
-                                      },
-                                      {
-                                          "name":  "weekend_discount_bps",
-                                          "type":  "u32"
-                                      },
-                                      {
-                                          "name":  "schedule_id",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "bands",
-                                          "type":  "Vec\u003cTariffBand\u003e"
-                                      },
-                                      {
-                                          "name":  "effective_from",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "active",
-                                          "type":  "bool"
-                                      }
-                                  ]
+                      "name": "RebatePool",
+                      "kind": "struct",
+                      "members": [
+                          {
+                              "name": "pool_id",
+                              "type": "u64"
+                          },
+                          {
+                              "name": "sponsor",
+                              "type": "Address"
+                          },
+                          {
+                              "name": "token",
+                              "type": "Address"
+                          },
+                          {
+                              "name": "merkle_root",
+                              "type": "BytesN<32>"
+                          },
+                          {
+                              "name": "total_funded",
+                              "type": "i128"
+                          },
+                          {
+                              "name": "total_claimed",
+                              "type": "i128"
+                          },
+                          {
+                              "name": "expires_at",
+                              "type": "u64"
+                          }
+                      ]
                   },
                   {
                       "name":  "RiskFeeConfig",
@@ -7537,30 +6377,34 @@
                                   ]
                   },
                   {
-                      "name":  "RouteOption",
-                      "kind":  "struct",
-                      "members":  [
-                                      {
-                                          "name":  "from",
-                                          "type":  "Address"
-                                      },
-                                      {
-                                          "name":  "to",
-                                          "type":  "Address"
-                                      },
-                                      {
-                                          "name":  "priority",
-                                          "type":  "u32"
-                                      },
-                                      {
-                                          "name":  "active",
-                                          "type":  "bool"
-                                      },
-                                      {
-                                          "name":  "fee_bps",
-                                          "type":  "u32"
-                                      }
-                                  ]
+                      "name": "RouteOption",
+                      "kind": "struct",
+                      "members": [
+                          {
+                              "name": "input_token",
+                              "type": "Address"
+                          },
+                          {
+                              "name": "output_token",
+                              "type": "Address"
+                          },
+                          {
+                              "name": "input_amount",
+                              "type": "i128"
+                          },
+                          {
+                              "name": "output_amount",
+                              "type": "i128"
+                          },
+                          {
+                              "name": "fee_bps",
+                              "type": "u32"
+                          },
+                          {
+                              "name": "effective_cost",
+                              "type": "i128"
+                          }
+                      ]
                   },
                   {
                       "name":  "ScheduledPayment",
@@ -7853,26 +6697,30 @@
                                   ]
                   },
                   {
-                      "name":  "SubscriptionGroup",
-                      "kind":  "struct",
-                      "members":  [
-                                      {
-                                          "name":  "group_id",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "merchant",
-                                          "type":  "Address"
-                                      },
-                                      {
-                                          "name":  "created_at",
-                                          "type":  "u64"
-                                      },
-                                      {
-                                          "name":  "member_count",
-                                          "type":  "u64"
-                                      }
-                                  ]
+                      "name": "SubscriptionGroup",
+                      "kind": "struct",
+                      "members": [
+                          {
+                              "name": "group_id",
+                              "type": "u64"
+                          },
+                          {
+                              "name": "owner",
+                              "type": "Address"
+                          },
+                          {
+                              "name": "subscription_ids",
+                              "type": "Vec<u64>"
+                          },
+                          {
+                              "name": "discount_bps",
+                              "type": "u32"
+                          },
+                          {
+                              "name": "active",
+                              "type": "bool"
+                          }
+                      ]
                   },
                   {
                       "name":  "SubscriptionKey",

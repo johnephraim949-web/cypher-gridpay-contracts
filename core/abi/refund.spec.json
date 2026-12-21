@@ -1122,6 +1122,16 @@
                           "output":  "Vec\u003cEpochReasonCodeStats\u003e"
                       },
                       {
+                          "name": "get_merchant_refund_analytics",
+                          "inputs": [
+                              {
+                                  "name": "merchant",
+                                  "type": "Address"
+                              }
+                          ],
+                          "output": "MerchantRefundAnalytics"
+                      },
+                      {
                           "name":  "get_merchant_refund_quota",
                           "inputs":  [
                                          {
@@ -1375,6 +1385,20 @@
 
                                      ],
                           "output":  "RefundAnalytics"
+                      },
+                      {
+                          "name": "get_refund_analytics_range",
+                          "inputs": [
+                              {
+                                  "name": "start",
+                                  "type": "u64"
+                              },
+                              {
+                                  "name": "end",
+                                  "type": "u64"
+                              }
+                          ],
+                          "output": "Vec<RefundAnalyticsBucket>"
                       },
                       {
                           "name":  "get_refund_cooldown_config",
@@ -4389,6 +4413,28 @@
                                   ]
                   },
                   {
+                      "name": "MerchantRefundAnalytics",
+                      "kind": "struct",
+                      "members": [
+                          {
+                              "name": "total_requested",
+                              "type": "u64"
+                          },
+                          {
+                              "name": "total_approved",
+                              "type": "u64"
+                          },
+                          {
+                              "name": "total_rejected",
+                              "type": "u64"
+                          },
+                          {
+                              "name": "total_amount_refunded",
+                              "type": "i128"
+                          }
+                      ]
+                  },
+                  {
                       "name":  "MerchantRefundQuota",
                       "kind":  "struct",
                       "members":  [
@@ -4937,6 +4983,32 @@
                                           "type":  "u32"
                                       }
                                   ]
+                  },
+                  {
+                      "name": "RefundAnalyticsBucket",
+                      "kind": "struct",
+                      "members": [
+                          {
+                              "name": "bucket_start",
+                              "type": "u64"
+                          },
+                          {
+                              "name": "total_requests",
+                              "type": "u64"
+                          },
+                          {
+                              "name": "approved_count",
+                              "type": "u64"
+                          },
+                          {
+                              "name": "rejected_count",
+                              "type": "u64"
+                          },
+                          {
+                              "name": "total_amount",
+                              "type": "i128"
+                          }
+                      ]
                   },
                   {
                       "name":  "RefundAppeal",

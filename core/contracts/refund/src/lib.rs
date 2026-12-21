@@ -1881,6 +1881,32 @@ pub struct RefundAnalytics {
     pub approval_rate_bps: u32,
 }
 
+/// One UTC-day bucket of refund activity, as returned by
+/// `get_refund_analytics_range`. `approved_count` counts refunds that were
+/// approved (including ones since processed); `total_amount` sums the
+/// requested amounts of every refund in the bucket.
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[contracttype]
+pub struct RefundAnalyticsBucket {
+    pub bucket_start: u64,
+    pub total_requests: u64,
+    pub approved_count: u64,
+    pub rejected_count: u64,
+    pub total_amount: i128,
+}
+
+/// Per-merchant refund totals, as returned by
+/// `get_merchant_refund_analytics`. `total_amount_refunded` only counts
+/// refunds that actually paid out (processed).
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[contracttype]
+pub struct MerchantRefundAnalytics {
+    pub total_requested: u64,
+    pub total_approved: u64,
+    pub total_rejected: u64,
+    pub total_amount_refunded: i128,
+}
+
 #[derive(Clone)]
 #[contracttype]
 pub struct PauseState {
@@ -9388,6 +9414,133 @@ impl RefundContract {
             })
     }
 
+    /// Refund activity bucketed by UTC day for refunds requested in
+    /// `[start, end]` (inclusive), ascending by `bucket_start`. Days with
+    /// no requests are omitted. An inverted range returns an empty vector.
+    pub fn get_refund_analytics_range(
+        env: Env,
+        start: u64,
+        end: u64,
+    ) -> Vec<RefundAnalyticsBucket> {
+        let mut buckets: Vec<RefundAnalyticsBucket> = Vec::new(&env);
+        if start > end {
+            return buckets;
+        }
+        let total: u64 = env
+            .storage()
+            .instance()
+            .get(&DataKey::RefundCounter)
+            .unwrap_or(0);
+        let mut refund_id = 1u64;
+        while refund_id <= total {
+            if let Some(refund) = env
+                .storage()
+                .instance()
+                .get::<_, Refund>(&DataKey::Refund(refund_id))
+            {
+                if refund.requested_at >= start && refund.requested_at <= end {
+                    let bucket_start = refund.requested_at - (refund.requested_at % 86_400);
+                    let mut index = 0u32;
+                    let mut found = false;
+                    while index < buckets.len() {
+                        if buckets.get(index).unwrap().bucket_start == bucket_start {
+                            found = true;
+                            break;
+                        }
+                        index += 1;
+                    }
+                    let mut bucket = if found {
+                        buckets.get(index).unwrap()
+                    } else {
+                        RefundAnalyticsBucket {
+                            bucket_start,
+                            total_requests: 0,
+                            approved_count: 0,
+                            rejected_count: 0,
+                            total_amount: 0,
+                        }
+                    };
+                    bucket.total_requests += 1;
+                    bucket.total_amount += refund.amount;
+                    match refund.status {
+                        RefundStatus::Approved
+                        | RefundStatus::Processed
+                        | RefundStatus::ProcessedViaGuarantee => {
+                            bucket.approved_count += 1;
+                        }
+                        RefundStatus::Rejected | RefundStatus::PermanentlyDenied => {
+                            bucket.rejected_count += 1;
+                        }
+                        _ => {}
+                    }
+                    if found {
+                        buckets.set(index, bucket);
+                    } else {
+                        // Insert keeping ascending bucket_start order.
+                        let mut insert_at = buckets.len();
+                        let mut i = 0u32;
+                        while i < buckets.len() {
+                            if buckets.get(i).unwrap().bucket_start > bucket_start {
+                                insert_at = i;
+                                break;
+                            }
+                            i += 1;
+                        }
+                        buckets.insert(insert_at, bucket);
+                    }
+                }
+            }
+            refund_id += 1;
+        }
+        buckets
+    }
+
+    /// Aggregate refund totals for one merchant, computed from that
+    /// merchant's refund index so merchants never see each other's numbers.
+    pub fn get_merchant_refund_analytics(
+        env: Env,
+        merchant: Address,
+    ) -> MerchantRefundAnalytics {
+        let mut analytics = MerchantRefundAnalytics {
+            total_requested: 0,
+            total_approved: 0,
+            total_rejected: 0,
+            total_amount_refunded: 0,
+        };
+        let total = Self::get_merchant_refund_count(&env, &merchant);
+        let mut index = 0u64;
+        while index < total {
+            if let Some(refund_id) = env
+                .storage()
+                .instance()
+                .get::<_, u64>(&DataKey::MerchantRefunds(merchant.clone(), index))
+            {
+                if let Some(refund) = env
+                    .storage()
+                    .instance()
+                    .get::<_, Refund>(&DataKey::Refund(refund_id))
+                {
+                    analytics.total_requested += 1;
+                    match refund.status {
+                        RefundStatus::Approved => {
+                            analytics.total_approved += 1;
+                        }
+                        RefundStatus::Processed | RefundStatus::ProcessedViaGuarantee => {
+                            analytics.total_approved += 1;
+                            analytics.total_amount_refunded += refund.amount;
+                        }
+                        RefundStatus::Rejected | RefundStatus::PermanentlyDenied => {
+                            analytics.total_rejected += 1;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            index += 1;
+        }
+        analytics
+    }
+
     // ── PAUSE FUNCTIONS ────────────────────────────────────────────────────
 
     /// Pause the entire contract, blocking all state-changing refund operations.
@@ -13530,3 +13683,12 @@ mod test_refund_events;
 
 #[cfg(test)]
 mod test_storage_ttl;
+
+#[cfg(test)]
+mod test_merchant_refunds;
+
+#[cfg(test)]
+mod test_policy_tiers;
+
+#[cfg(test)]
+mod test_refund_analytics;

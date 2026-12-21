@@ -1,7 +1,10 @@
 #![cfg(test)]
-use soroban_sdk::{testutils::Address as _, token, Address, Env, String};
+use soroban_sdk::{
+    testutils::{Address as _, Ledger as _},
+    token, Address, Env, String,
+};
 
-use crate::{Currency, Error, PaymentContract, PaymentContractClient, RateLimitConfig};
+use crate::{BasicError, Currency, Error, PaymentContract, PaymentContractClient, RateLimitConfig};
 
 /// Test that rapid payment invocations are rate-limited per caller address.
 /// Verifies that the sliding-window rate limit reverts with RateLimitExceeded
@@ -10,12 +13,15 @@ use crate::{Currency, Error, PaymentContract, PaymentContractClient, RateLimitCo
 fn test_rate_limit_on_rapid_invocations() {
     let env = Env::default();
     env.mock_all_auths();
-    let contract_id = env.register_contract(None, PaymentContract);
+    // Start from a non-zero ledger time: the rate-limit window is anchored
+    // at `window_start`, and 0 is the "no window yet" sentinel.
+    env.ledger().set_timestamp(1_000);
+    let contract_id = env.register(PaymentContract, ());
     let client = PaymentContractClient::new(&env, &contract_id);
 
-    let admin = Address::generate(env);
-    let customer = Address::generate(env);
-    let merchant = Address::generate(env);
+    let admin = Address::generate(&env);
+    let customer = Address::generate(&env);
+    let merchant = Address::generate(&env);
 
     // Initialize contract
     client.initialize(&admin);
@@ -32,12 +38,12 @@ fn test_rate_limit_on_rapid_invocations() {
     );
 
     // Create a token for payments
-    let token_admin = Address::generate(env);
+    let token_admin = Address::generate(&env);
     let token_id = env
         .register_stellar_asset_contract_v2(token_admin.clone())
         .address();
-    let token_asset = token::StellarAssetClient::new(env, &token_id);
-    let token_user = token::Client::new(env, &token_id);
+    let token_asset = token::StellarAssetClient::new(&env, &token_id);
+    let token_user = token::Client::new(&env, &token_id);
 
     // Fund customer
     token_asset.mint(&customer, &10000);
@@ -52,7 +58,7 @@ fn test_rate_limit_on_rapid_invocations() {
             &token_id,
             &Currency::USDC,
             &0,
-            &String::from_str(env, ""),
+            &String::from_str(&env, ""),
         );
         assert!(payment_id > 0, "Payment {} should succeed", i);
     }
@@ -65,9 +71,13 @@ fn test_rate_limit_on_rapid_invocations() {
         &token_id,
         &Currency::USDC,
         &0,
-        &String::from_str(env, ""),
+        &String::from_str(&env, ""),
     );
-    assert!(result.is_err(), "4th payment should be rate-limited");
+    assert_eq!(
+        result,
+        Err(Ok(Error::Basic(BasicError::RateLimitExceeded))),
+        "4th payment should be rate-limited"
+    );
 }
 
 /// Test that rate limit window resets after the window duration elapses.
@@ -75,12 +85,15 @@ fn test_rate_limit_on_rapid_invocations() {
 fn test_rate_limit_window_reset() {
     let env = Env::default();
     env.mock_all_auths();
-    let contract_id = env.register_contract(None, PaymentContract);
+    // Start from a non-zero ledger time: the rate-limit window is anchored
+    // at `window_start`, and 0 is the "no window yet" sentinel.
+    env.ledger().set_timestamp(1_000);
+    let contract_id = env.register(PaymentContract, ());
     let client = PaymentContractClient::new(&env, &contract_id);
 
-    let admin = Address::generate(env);
-    let customer = Address::generate(env);
-    let merchant = Address::generate(env);
+    let admin = Address::generate(&env);
+    let customer = Address::generate(&env);
+    let merchant = Address::generate(&env);
 
     client.initialize(&admin);
 
@@ -95,12 +108,12 @@ fn test_rate_limit_window_reset() {
         },
     );
 
-    let token_admin = Address::generate(env);
+    let token_admin = Address::generate(&env);
     let token_id = env
         .register_stellar_asset_contract_v2(token_admin.clone())
         .address();
-    let token_asset = token::StellarAssetClient::new(env, &token_id);
-    let token_user = token::Client::new(env, &token_id);
+    let token_asset = token::StellarAssetClient::new(&env, &token_id);
+    let token_user = token::Client::new(&env, &token_id);
 
     token_asset.mint(&customer, &10000);
     token_user.approve(&customer, &client.address, &10000, &999_999);
@@ -113,7 +126,7 @@ fn test_rate_limit_window_reset() {
         &token_id,
         &Currency::USDC,
         &0,
-        &String::from_str(env, ""),
+        &String::from_str(&env, ""),
     );
     client.create_payment(
         &customer,
@@ -122,7 +135,7 @@ fn test_rate_limit_window_reset() {
         &token_id,
         &Currency::USDC,
         &0,
-        &String::from_str(env, ""),
+        &String::from_str(&env, ""),
     );
 
     // Next payment should be rate-limited
@@ -133,9 +146,13 @@ fn test_rate_limit_window_reset() {
         &token_id,
         &Currency::USDC,
         &0,
-        &String::from_str(env, ""),
+        &String::from_str(&env, ""),
     );
-    assert!(result.is_err(), "Payment should be rate-limited");
+    assert_eq!(
+        result,
+        Err(Ok(Error::Basic(BasicError::RateLimitExceeded))),
+        "Payment should be rate-limited"
+    );
 
     // Advance time past the window
     env.ledger().with_mut(|li| {
@@ -150,7 +167,7 @@ fn test_rate_limit_window_reset() {
         &token_id,
         &Currency::USDC,
         &0,
-        &String::from_str(env, ""),
+        &String::from_str(&env, ""),
     );
     assert!(payment_id > 0, "Payment should succeed after window reset");
 }

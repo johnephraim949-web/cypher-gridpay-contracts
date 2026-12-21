@@ -22,6 +22,10 @@ pub mod storage;
 use storage::StorageTier;
 pub mod fixed_math;
 
+/// Maximum number of escrows `batch_release_escrows` releases in one call,
+/// keeping the batch within Soroban CPU/read-write budgets.
+pub const MAX_BATCH_RELEASE_SIZE: u32 = 20;
+
 #[derive(Clone)]
 #[contracttype]
 pub enum ConfigKey {
@@ -14087,7 +14091,7 @@ impl EscrowContract {
             return Err(Error::Basic(BasicError::NotAnAdmin));
         }
 
-        if request.escrow_ids.len() > 20 {
+        if request.escrow_ids.len() > MAX_BATCH_RELEASE_SIZE {
             return Err(Error::Action(ActionError::BatchReleaseSizeLimitExceeded));
         }
 
@@ -14116,6 +14120,51 @@ impl EscrowContract {
             failed,
             errors,
         })
+    }
+
+    /// Dry-runs a batch release without mutating any escrow.
+    ///
+    /// Reports which escrows in `escrow_ids` would release successfully and
+    /// which would fail (not yet releasable, wrong status, unresolved
+    /// children/sub-accounts, unmet release-multisig threshold, or a
+    /// duplicate ID later in the same batch). `errors` is always empty:
+    /// this is an estimate, so no error codes are surfaced.
+    pub fn estimate_batch_release(env: Env, escrow_ids: Vec<u64>) -> BatchReleaseResult {
+        let mut succeeded = Vec::new(&env);
+        let mut failed = Vec::new(&env);
+        let errors = Vec::new(&env);
+
+        for id in escrow_ids.iter() {
+            // A duplicate ID can only release once; later occurrences would
+            // observe the Released status and fail in a real batch.
+            if succeeded.contains(&id) || failed.contains(&id) {
+                failed.push_back(id);
+                continue;
+            }
+            let releasable = Self::can_release_escrow(env.clone(), id, false).is_ok()
+                && match env
+                    .storage()
+                    .instance()
+                    .get::<DataKey, EscrowReleaseMultisig>(&DataKey::Escrow(
+                        EscrowKey::ReleaseMultisig(id),
+                    )) {
+                    Some(release_multisig) => {
+                        (release_multisig.approvals.len() as u32) >= release_multisig.threshold
+                    }
+                    None => true,
+                };
+            if releasable {
+                succeeded.push_back(id);
+            } else {
+                failed.push_back(id);
+            }
+        }
+
+        BatchReleaseResult {
+            succeeded,
+            failed,
+            errors,
+        }
     }
 
     /// Executes deactivate template.
@@ -15678,3 +15727,9 @@ mod storage_ttl_test;
 
 #[cfg(test)]
 mod test_storage_keys;
+
+#[cfg(test)]
+mod batch_release_test;
+
+#[cfg(test)]
+mod dispute_opened_event_test;
