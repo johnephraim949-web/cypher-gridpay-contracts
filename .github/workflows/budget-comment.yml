@@ -1,6 +1,7 @@
 # .github/workflows/budget-comment.yml
 #
-# Fork-safe sticky PR comment reporter for the budget benchmark (issue #378).
+# Fork-safe sticky PR comment reporter for the budget benchmarks
+# (issue #378; payment, escrow, and refund suites since issues #558-#560).
 #
 # Why a separate workflow_run workflow?
 #   For pull requests opened from forks, the `GITHUB_TOKEN` available to the

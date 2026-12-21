@@ -1,5 +1,5 @@
 {
-  "_comment": "Per-contract optimized WASM byte ceilings (issue #365). default_bytes is the 64 KB Soroban target. Add an override only with a documented reason and review date.",
+  "_comment": "Single source of truth for per-contract optimized WASM byte ceilings (issues #365, #561). Enforced by scripts/check-wasm-size.py from CI and by `make check-size` in core/Makefile, which delegates to that script instead of hardcoding a limit. default_bytes is the 64 KB Soroban target: optimized contracts must stay well under the Soroban Protocol 22+ maximum contract code size so deployment/upload fees and ledger footprint stay bounded, with headroom for growth. Add an override only as {\"bytes\": N, \"reason\": \"...\", \"review_date\": \"YYYY-MM-DD\"} with a documented reason and review date; a bare integer override is still accepted for compatibility.",
   "default_bytes": 65536,
   "overrides": {}
 }

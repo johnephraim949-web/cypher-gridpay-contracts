@@ -13,6 +13,9 @@ soroban-sdk = "30"
 gridpay-common = { path = "common" }
 test_utils = { path = "test_utils" }
 
+# Release profile (issue #561): size-optimized for the 64 KB WASM budget in
+# ../.github/wasm-size-budget.json. overflow-checks stays enabled on purpose:
+# never disable checked arithmetic just to shrink the binary.
 [profile.release]
 opt-level = "z"
 overflow-checks = true
