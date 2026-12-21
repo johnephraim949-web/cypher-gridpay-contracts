@@ -14,9 +14,11 @@ interface SchedulerHeartbeat {
 async function main(): Promise<void> {
   const config = loadConfig();
   const telemetry = initTelemetry({
-    serviceName: "crank-worker",
-    network: config.network,
-    otlpEndpoint: config.otelEndpoint,
+    serviceName: config.otel.serviceName,
+    network: config.networkPassphrase,
+    otlpEndpoint: config.otel.endpoint,
+    enabled: config.otel.enabled,
+    tracesSampler: config.otel.tracesSampler,
   });
   const logger = telemetry.logger;
 

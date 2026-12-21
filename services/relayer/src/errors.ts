@@ -1,4 +1,6 @@
 export type RelayerErrorCode =
+  | "UNAUTHORIZED"
+  | "FORBIDDEN"
   | "INVALID_REQUEST"
   | "INVALID_XDR"
   | "INNER_FEE_BUMP_REJECTED"

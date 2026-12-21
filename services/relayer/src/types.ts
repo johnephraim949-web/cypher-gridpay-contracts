@@ -1,11 +1,7 @@
 import type { FeeBumpTransaction, Transaction } from "@stellar/stellar-sdk";
+import type { AuthConfig } from "./auth.js";
 
 export type QuotaScope = "customer" | "merchant";
-export type QuotaReservationState =
-  | "RESERVED"
-  | "PENDING_RECONCILIATION"
-  | "CONSUMED"
-  | "RELEASED";
 
 export interface SponsorRequest {
   transactionXdr: string;
@@ -62,10 +58,6 @@ export interface SorobanRpc {
 }
 
 export interface QuotaReservation {
-  readonly state?: QuotaReservationState;
-  readonly reconciliationHash?: string;
-  markPendingReconciliation?(txHash: string): Promise<void>;
-  expire?(txHash?: string): Promise<void>;
   consume(): Promise<void>;
   release(): Promise<void>;
 }
@@ -159,4 +151,8 @@ export interface RelayerConfig {
     serviceName: string;
     tracesSampler: string;
   };
+  auth: AuthConfig;
+  corsOrigins: string[];
+  requestTimeoutMs: number;
+  headersTimeoutMs: number;
 }

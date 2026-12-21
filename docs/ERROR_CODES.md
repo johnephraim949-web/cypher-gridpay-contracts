@@ -167,13 +167,43 @@ Each error entry carries a structured remediation `action` identifier. The `Tran
 
 ## Admin Contract
 
-### AdminError
+### Error
 
 | Code | Variant | Category | Retryable | Trigger Condition | Remediation |
 |------|---------|----------|-----------|-------------------|-------------|
 | 1 | AlreadyInitialized | General | No | `AlreadyInitialized` raised by the Admin contract. | Inspect the Admin contract state and retry with valid inputs; never bypass authorization or security checks. |
 | 2 | NotInitialized | General | No | `NotInitialized` raised by the Admin contract. | Inspect the Admin contract state and retry with valid inputs; never bypass authorization or security checks. |
 | 3 | Unauthorized | Authorization | No | `Unauthorized` raised by the Admin contract. | Inspect the Admin contract state and retry with valid inputs; never bypass authorization or security checks. |
+| 4 | RotationNotPending | General | No | `RotationNotPending` raised by the Admin contract. | Inspect the Admin contract state and retry with valid inputs; never bypass authorization or security checks. |
+| 5 | RotationTimelockActive | General | No | `RotationTimelockActive` raised by the Admin contract. | Inspect the Admin contract state and retry with valid inputs; never bypass authorization or security checks. |
+| 6 | RotationAlreadyPending | General | No | `RotationAlreadyPending` raised by the Admin contract. | Inspect the Admin contract state and retry with valid inputs; never bypass authorization or security checks. |
+| 7 | SchemaAlreadyAtTarget | General | No | `SchemaAlreadyAtTarget` raised by the Admin contract. | Inspect the Admin contract state and retry with valid inputs; never bypass authorization or security checks. |
+| 8 | SchemaMigrationFailed | General | No | `SchemaMigrationFailed` raised by the Admin contract. | Inspect the Admin contract state and retry with valid inputs; never bypass authorization or security checks. |
+| 9 | UpgradeProposalNotFound | General | No | `UpgradeProposalNotFound` raised by the Admin contract. | Inspect the Admin contract state and retry with valid inputs; never bypass authorization or security checks. |
+| 10 | UpgradeTimelockNotExpired | General | No | `UpgradeTimelockNotExpired` raised by the Admin contract. | Inspect the Admin contract state and retry with valid inputs; never bypass authorization or security checks. |
+| 11 | InsufficientApprovals | General | No | `InsufficientApprovals` raised by the Admin contract. | Inspect the Admin contract state and retry with valid inputs; never bypass authorization or security checks. |
+| 12 | UpgradeAlreadyExecuted | General | No | `UpgradeAlreadyExecuted` raised by the Admin contract. | Inspect the Admin contract state and retry with valid inputs; never bypass authorization or security checks. |
+| 13 | InvalidWasmHash | General | No | `InvalidWasmHash` raised by the Admin contract. | Inspect the Admin contract state and retry with valid inputs; never bypass authorization or security checks. |
+| 14 | UpgradeProposalExpired | General | No | `UpgradeProposalExpired` raised by the Admin contract. | Inspect the Admin contract state and retry with valid inputs; never bypass authorization or security checks. |
+| 15 | TargetNotPaused | General | No | `TargetNotPaused` raised by the Admin contract. | Inspect the Admin contract state and retry with valid inputs; never bypass authorization or security checks. |
+| 16 | PostUpgradeVerificationFailed | General | No | `PostUpgradeVerificationFailed` raised by the Admin contract. | Inspect the Admin contract state and retry with valid inputs; never bypass authorization or security checks. |
+| 17 | ParameterOutOfBounds | General | No | `ParameterOutOfBounds` raised by the Admin contract. | Inspect the Admin contract state and retry with valid inputs; never bypass authorization or security checks. |
+| 18 | ParameterStepTooLarge | General | No | `ParameterStepTooLarge` raised by the Admin contract. | Inspect the Admin contract state and retry with valid inputs; never bypass authorization or security checks. |
+| 19 | ParameterCooldownActive | General | No | `ParameterCooldownActive` raised by the Admin contract. | Inspect the Admin contract state and retry with valid inputs; never bypass authorization or security checks. |
+| 20 | DependencyStillPaused | General | No | `DependencyStillPaused` raised by the Admin contract. | Inspect the Admin contract state and retry with valid inputs; never bypass authorization or security checks. |
+| 21 | DuplicateApproval | General | No | `DuplicateApproval` raised by the Admin contract. | Inspect the Admin contract state and retry with valid inputs; never bypass authorization or security checks. |
+| 22 | RotationToCurrentAddress | General | No | `RotationToCurrentAddress` raised by the Admin contract. | Inspect the Admin contract state and retry with valid inputs; never bypass authorization or security checks. |
+| 23 | RotationTargetNotReady | General | No | `RotationTargetNotReady` raised by the Admin contract. | Inspect the Admin contract state and retry with valid inputs; never bypass authorization or security checks. |
+| 24 | PeerSyncFailed | General | No | `PeerSyncFailed` raised by the Admin contract. | Inspect the Admin contract state and retry with valid inputs; never bypass authorization or security checks. |
+| 25 | InvalidTreasuryAllocation | General | No | `InvalidTreasuryAllocation` raised by the Admin contract. | Inspect the Admin contract state and retry with valid inputs; never bypass authorization or security checks. |
+| 26 | TreasuryAllocationNotSet | General | No | `TreasuryAllocationNotSet` raised by the Admin contract. | Inspect the Admin contract state and retry with valid inputs; never bypass authorization or security checks. |
+| 27 | FeeHarvestFailed | General | No | `FeeHarvestFailed` raised by the Admin contract. | Inspect the Admin contract state and retry with valid inputs; never bypass authorization or security checks. |
+| 28 | FeeHarvestNotReceived | General | No | `FeeHarvestNotReceived` raised by the Admin contract. | Inspect the Admin contract state and retry with valid inputs; never bypass authorization or security checks. |
+| 29 | InvalidUpgradeTarget | General | No | `InvalidUpgradeTarget` raised by the Admin contract. | Inspect the Admin contract state and retry with valid inputs; never bypass authorization or security checks. |
+| 30 | EmergencyPauserAlreadyRegistered | General | No | `EmergencyPauserAlreadyRegistered` raised by the Admin contract. | Inspect the Admin contract state and retry with valid inputs; never bypass authorization or security checks. |
+| 31 | EmergencyPauserLimitReached | General | No | `EmergencyPauserLimitReached` raised by the Admin contract. | Inspect the Admin contract state and retry with valid inputs; never bypass authorization or security checks. |
+| 32 | EmergencyPauserNotFound | General | No | `EmergencyPauserNotFound` raised by the Admin contract. | Inspect the Admin contract state and retry with valid inputs; never bypass authorization or security checks. |
+| 33 | LastEmergencyPauser | General | No | `LastEmergencyPauser` raised by the Admin contract. | Inspect the Admin contract state and retry with valid inputs; never bypass authorization or security checks. |
 
 ## Client Integration
 
