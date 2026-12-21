@@ -1,0 +1,433 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gridpay.example/schemas/webhook-event.schema.json",
+  "title": "GridPay Webhook Event",
+  "description": "HMAC-signed webhook event envelope delivered by GridPay backend services to registered webhook endpoints. The signature is computed as HMAC-SHA256 over the canonical string `${timestamp}.${rawBody}` using the shared webhook secret, and transmitted as a 64-character lowercase hex digest.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "type",
+    "timestamp",
+    "signature",
+    "payload"
+  ],
+  "properties": {
+    "id": {
+      "description": "Unique, idempotent identifier for this webhook delivery (UUID v4).",
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "examples": ["3f1c2a9e-7b64-4d2f-9a1e-5c8d0b7e4f21"]
+    },
+    "type": {
+      "description": "Event type discriminator. Namespaced as `<resource>.<action>`.",
+      "type": "string",
+      "enum": [
+        "payment.created",
+        "payment.confirmed",
+        "payment.failed",
+        "payment.refunded",
+        "meter.reading.received",
+        "meter.registered",
+        "meter.deregistered",
+        "subscription.created",
+        "subscription.cancelled",
+        "subscription.payment.succeeded",
+        "subscription.payment.failed"
+      ]
+    },
+    "timestamp": {
+      "description": "Unix epoch timestamp in seconds (UTC) at which the event was generated. Used as part of the HMAC signing input.",
+      "type": "integer",
+      "minimum": 0,
+      "examples": [1735689600]
+    },
+    "signature": {
+      "description": "HMAC-SHA256 signature of `${timestamp}.${rawBody}` encoded as 64 lowercase hex characters.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "examples": ["9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"]
+    },
+    "apiVersion": {
+      "description": "Webhook payload schema version. Defaults to `v1` when omitted.",
+      "type": "string",
+      "enum": ["v1"],
+      "default": "v1"
+    },
+    "deliveryAttempt": {
+      "description": "1-based delivery attempt counter. Incremented on each retry.",
+      "type": "integer",
+      "minimum": 1,
+      "default": 1
+    },
+    "payload": {
+      "description": "Event-specific payload. Shape is determined by `type`.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["data"],
+      "properties": {
+        "data": {
+          "description": "Event-specific data object. See `allOf` branches below for per-type constraints.",
+          "type": "object"
+        },
+        "metadata": {
+          "description": "Optional free-form metadata attached by the originating service.",
+          "type": "object",
+          "additionalProperties": true
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": { "type": { "const": "payment.created" } },
+        "required": ["type"]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "properties": {
+              "data": { "$ref": "#/$defs/paymentData" }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "type": { "const": "payment.confirmed" } },
+        "required": ["type"]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "properties": {
+              "data": { "$ref": "#/$defs/paymentData" }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "type": { "const": "payment.failed" } },
+        "required": ["type"]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "properties": {
+              "data": { "$ref": "#/$defs/paymentData" }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "type": { "const": "payment.refunded" } },
+        "required": ["type"]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "properties": {
+              "data": { "$ref": "#/$defs/paymentData" }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "type": { "const": "meter.reading.received" } },
+        "required": ["type"]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "properties": {
+              "data": { "$ref": "#/$defs/meterReadingData" }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "type": { "const": "meter.registered" } },
+        "required": ["type"]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "properties": {
+              "data": { "$ref": "#/$defs/meterData" }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "type": { "const": "meter.deregistered" } },
+        "required": ["type"]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "properties": {
+              "data": { "$ref": "#/$defs/meterData" }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "type": { "const": "subscription.created" } },
+        "required": ["type"]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "properties": {
+              "data": { "$ref": "#/$defs/subscriptionData" }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "type": { "const": "subscription.cancelled" } },
+        "required": ["type"]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "properties": {
+              "data": { "$ref": "#/$defs/subscriptionData" }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "type": { "const": "subscription.payment.succeeded" } },
+        "required": ["type"]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "properties": {
+              "data": { "$ref": "#/$defs/subscriptionPaymentData" }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "type": { "const": "subscription.payment.failed" } },
+        "required": ["type"]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "properties": {
+              "data": { "$ref": "#/$defs/subscriptionPaymentData" }
+            }
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "stellarAddress": {
+      "type": "string",
+      "description": "Stellar public key (G-address), 56 characters, base32-encoded StrKey.",
+      "pattern": "^G[A-Z2-7]{55}$"
+    },
+    "stroops": {
+      "type": "string",
+      "description": "Amount in stroops (1 XLM = 10^7 stroops) encoded as a base-10 integer string.",
+      "pattern": "^(0|[1-9][0-9]*)$"
+    },
+    "txHash": {
+      "type": "string",
+      "description": "Stellar transaction hash, 64 lowercase hex characters.",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "paymentData": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["paymentId", "from", "to", "amount", "asset", "status"],
+      "properties": {
+        "paymentId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "from": { "$ref": "#/$defs/stellarAddress" },
+        "to": { "$ref": "#/$defs/stellarAddress" },
+        "amount": { "$ref": "#/$defs/stroops" },
+        "asset": {
+          "type": "string",
+          "description": "Asset code, e.g. `XLM` or `USDC`.",
+          "pattern": "^[A-Z0-9]{1,12}$"
+        },
+        "assetIssuer": { "$ref": "#/$defs/stellarAddress" },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "confirmed", "failed", "refunded"]
+        },
+        "memo": {
+          "type": "string",
+          "maxLength": 28
+        },
+        "txHash": { "$ref": "#/$defs/txHash" },
+        "ledger": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "failureReason": {
+          "type": "string",
+          "maxLength": 512
+        }
+      }
+    },
+    "meterReadingData": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["meterId", "readingKwh", "timestamp"],
+      "properties": {
+        "meterId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "readingKwh": {
+          "type": "string",
+          "description": "Cumulative meter reading in kWh, encoded as a non-negative decimal string.",
+          "pattern": "^(0|[1-9][0-9]*)(\\.[0-9]{1,6})?$"
+        },
+        "timestamp": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Unix epoch seconds (UTC) of the reading."
+        },
+        "customerAddress": { "$ref": "#/$defs/stellarAddress" },
+        "signature": {
+          "type": "string",
+          "description": "Optional device signature over the reading, base64-encoded.",
+          "pattern": "^[A-Za-z0-9+/]+={0,2}$"
+        }
+      }
+    },
+    "meterData": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["meterId", "ownerAddress"],
+      "properties": {
+        "meterId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "ownerAddress": { "$ref": "#/$defs/stellarAddress" },
+        "location": {
+          "type": "string",
+          "maxLength": 256
+        }
+      }
+    },
+    "subscriptionData": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["subscriptionId", "subscriber", "planId", "status"],
+      "properties": {
+        "subscriptionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "subscriber": { "$ref": "#/$defs/stellarAddress" },
+        "planId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "cancelled", "past_due", "expired"]
+        },
+        "amount": { "$ref": "#/$defs/stroops" },
+        "asset": {
+          "type": "string",
+          "pattern": "^[A-Z0-9]{1,12}$"
+        },
+        "nextBillingAt": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "subscriptionPaymentData": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["subscriptionId", "paymentId", "amount", "status"],
+      "properties": {
+        "subscriptionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "paymentId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "amount": { "$ref": "#/$defs/stroops" },
+        "asset": {
+          "type": "string",
+          "pattern": "^[A-Z0-9]{1,12}$"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["succeeded", "failed"]
+        },
+        "txHash": { "$ref": "#/$defs/txHash" },
+        "failureReason": {
+          "type": "string",
+          "maxLength": 512
+        }
+      }
+    }
+  },
+  "examples": [
+    {
+      "id": "3f1c2a9e-7b64-4d2f-9a1e-5c8d0b7e4f21",
+      "type": "payment.confirmed",
+      "timestamp": 1735689600,
+      "signature": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+      "apiVersion": "v1",
+      "deliveryAttempt": 1,
+      "payload": {
+        "data": {
+          "paymentId": "pay_01HZX9K2M3N4P5Q6R7S8T9V0W1",
+          "from": "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF",
+          "to": "GBRPYHIL2CI3FNQ4BXLFMNDLFJUNPU2HY3ZMFSHONUCEOASW7QC7OX2H",
+          "amount": "10000000",
+          "asset": "XLM",
+          "status": "confirmed",
+          "txHash": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+          "ledger": 51234567
+        }
+      }
+    }
+  ]
+}

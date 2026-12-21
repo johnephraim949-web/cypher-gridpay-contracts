@@ -3,18 +3,23 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   TransactionBuilder,
   Networks,
-  rpc as SorobanRpc,
+  rpc,
   xdr,
   FeeBumpTransaction,
   Transaction,
   Operation,
 } from '@stellar/stellar-sdk';
-import { decodeGridPayError, type GridPayContractError } from '../../../../sdk/typescript/src/errors';
-
-type GridPayErrorCategory = string;
-type GridPayDecodedError = Pick<GridPayContractError, 'category' | 'message' | 'resolution'> & { code?: number };
-type GridPaySubmitResult = SorobanRpc.Api.GetSuccessfulTransactionResponse;
-type GridPaySimulationResult = SorobanRpc.Api.SimulateTransactionSuccessResponse;
+import {
+  decodeGridPayError,
+  restoreFootprint,
+  simulateTransaction,
+  executeSorobanTransaction,
+  type GridPayContractError,
+  type GridPayDecodedError,
+  type GridPayErrorCategory,
+  type GridPaySimulationResult,
+  type GridPaySubmitResult,
+} from '@cypher-gridpay/contracts-sdk';
 
 export type TxStep =
   | 'idle'
@@ -56,7 +61,7 @@ export interface DecodedErrorState {
 }
 
 export interface UseGridPayTransactionOptions {
-  server: SorobanRpc.Server;
+  server: rpc.Server;
   networkPassphrase?: string;
   signTransaction: (
     xdr: string,
@@ -172,7 +177,7 @@ function buildSimulationSummary(
 ): SimulationSummary {
   const resourceFee = sim.minResourceFee ?? '0';
   const inclusionFee = '100';
-  const restore = SorobanRpc.Api.isSimulationRestore(sim) ? sim.restorePreamble : undefined;
+  const restore = rpc.Api.isSimulationRestore(sim) ? sim.restorePreamble : undefined;
   const total = (BigInt(resourceFee) + BigInt(inclusionFee)).toString();
   return {
     operationSummary,
@@ -247,11 +252,14 @@ export function useGridPayTransaction(
   const lastTxRef = useRef<Transaction | FeeBumpTransaction | undefined>(undefined);
   const lastSummaryRef = useRef<SimulationSummary | undefined>(undefined);
   const cancelledRef = useRef(false);
+  const abortControllerRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     cancelledRef.current = false;
     return () => {
       cancelledRef.current = true;
+      abortControllerRef.current?.abort();
+      abortControllerRef.current = null;
     };
   }, []);
 
@@ -280,32 +288,43 @@ export function useGridPayTransaction(
     async (hash: string): Promise<GridPaySubmitResult> => {
       const start = Date.now();
       let delay = pollInitialDelayMs;
-      // eslint-disable-next-line no-constant-condition
-      while (true) {
-        if (cancelledRef.current) {
-          throw new Error('Transaction polling cancelled');
-        }
-        try {
-          const result = await server.getTransaction(hash);
-          if (result.status === 'SUCCESS') {
-            return result;
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+      try {
+        // eslint-disable-next-line no-constant-condition
+        while (true) {
+          if (cancelledRef.current || controller.signal.aborted) {
+            throw new Error('Transaction polling cancelled');
           }
-          if (result.status === 'FAILED') {
-            throw new Error('Transaction failed on ledger');
+          try {
+            const result = await server.getTransaction(hash);
+            if (result.status === 'SUCCESS') {
+              return result;
+            }
+            if (result.status === 'FAILED') {
+              throw new Error('Transaction failed on ledger');
+            }
+            // NOT_FOUND / pending -> continue polling
+          } catch (err) {
+            if (!isRetryableRpcError(err)) {
+              throw err;
+            }
           }
-          // NOT_FOUND / pending -> continue polling
-        } catch (err) {
-          if (!isRetryableRpcError(err)) {
-            throw err;
+          if (Date.now() - start > pollTimeoutMs) {
+            throw new Error(
+              `Transaction confirmation timed out after ${pollTimeoutMs}ms (hash: ${hash})`
+            );
           }
+          await sleep(delay);
+          if (cancelledRef.current || controller.signal.aborted) {
+            throw new Error('Transaction polling cancelled');
+          }
+          delay = Math.min(delay * 2, pollMaxDelayMs);
         }
-        if (Date.now() - start > pollTimeoutMs) {
-          throw new Error(
-            `Transaction confirmation timed out after ${pollTimeoutMs}ms (hash: ${hash})`
-          );
+      } finally {
+        if (abortControllerRef.current === controller) {
+          abortControllerRef.current = null;
         }
-        await sleep(delay);
-        delay = Math.min(delay * 2, pollMaxDelayMs);
       }
     },
     [server, pollInitialDelayMs, pollMaxDelayMs, pollTimeoutMs]
@@ -321,8 +340,8 @@ export function useGridPayTransaction(
       setStep('Simulating');
       lastTxRef.current = tx;
       try {
-        const sim = await server.simulateTransaction(tx);
-        if (SorobanRpc.Api.isSimulationError(sim)) {
+        const sim = await simulateTransaction(server, tx);
+        if (rpc.Api.isSimulationError(sim)) {
           throw sim.error;
         }
         const summary = buildSimulationSummary(
@@ -357,17 +376,28 @@ export function useGridPayTransaction(
       tx: Transaction | FeeBumpTransaction,
       summary?: SimulationSummary
     ): Promise<GridPaySubmitResult> => {
+      // Never submit without a verified simulation summary matching the approved review drawer.
+      if (!summary) {
+        throw new Error('Simulation summary required before signing and submission');
+      }
       setStep('AwaitingSignature');
-      const signed = await signTransaction(tx.toXDR(), {
-        networkPassphrase,
-      });
+      let signed: { signedTxXdr: string; signerAddress?: string };
+      try {
+        signed = await signTransaction(tx.toXDR(), {
+          networkPassphrase,
+        });
+      } catch (err) {
+        // Wallet signature rejection / cancellation
+        throw err;
+      }
+      if (cancelledRef.current) {
+        throw new Error('Transaction cancelled');
+      }
       const { hash } = await submitSigned(signed.signedTxXdr);
       const confirmed = await pollWithBackoff(hash);
       setLedger(confirmed.ledger);
       setStep('Confirmed');
-      if (summary) {
-        setSimulation(summary);
-      }
+      setSimulation(summary);
       onConfirmed?.(confirmed);
       return confirmed;
     },
@@ -382,21 +412,31 @@ export function useGridPayTransaction(
       const effectiveSummary = summary ?? lastSummaryRef.current;
       lastTxRef.current = tx;
       try {
+        if (!effectiveSummary) {
+          throw new Error('Simulation must be completed before execution');
+        }
         // If restore preamble is required, orchestrate two-step flow first.
-        if (effectiveSummary?.restorePreambleRequired && effectiveSummary.restorePreamble) {
+        if (effectiveSummary.restorePreambleRequired && effectiveSummary.restorePreamble) {
           const inner = tx instanceof FeeBumpTransaction ? tx.innerTransaction : tx;
           const account = await server.getAccount(inner.source);
-          const restoreTx = new TransactionBuilder(account, {
-            fee: (BigInt(effectiveSummary.restoreFee ?? '0') + 100n).toString(), networkPassphrase,
-          }).setSorobanData(effectiveSummary.restorePreamble)
-            .addOperation(Operation.restoreFootprint({})).setTimeout(180).build();
+          const restoreTx = restoreFootprint({
+            account,
+            networkPassphrase,
+            sorobanData: effectiveSummary.restorePreamble,
+            fee: (BigInt(effectiveSummary.restoreFee ?? '0') + 100n).toString(),
+            timeoutSeconds: 180,
+          });
           await signAndSubmit(restoreTx, effectiveSummary);
           // After restore, re-simulate the original transaction.
           const reSim = await simulate(tx);
           if (!reSim) return undefined;
           return await signAndSubmit(tx, reSim);
         }
-        return await signAndSubmit(tx, effectiveSummary);
+        return await executeSorobanTransaction({
+          tx,
+          summary: effectiveSummary,
+          signAndSubmit: (t, s) => signAndSubmit(t, s),
+        });
       } catch (err) {
         handleError(err);
         return undefined;
@@ -446,6 +486,8 @@ export function useGridPayTransaction(
   }, [retry]);
 
   const reset = useCallback(() => {
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
     setStep('idle');
     setLedger(undefined);
     setTxHash(undefined);

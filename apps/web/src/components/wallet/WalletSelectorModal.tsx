@@ -33,6 +33,7 @@ import React, {
   useState,
 } from "react";
 import { formatXlmShortfall } from "../../utils/formatAmount";
+import { useWallet } from "../../hooks/useWallet";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -382,10 +383,16 @@ export function WalletSelectorModal({
   const titleId = useId();
   const explainerId = useId();
   const [explainerOpen, setExplainerOpen] = useState(false);
+  const [connectingId, setConnectingId] = useState<WalletId | null>(null);
+  const [connectError, setConnectError] = useState<string | null>(null);
+
+  const wallet = useWallet();
 
   useEffect(() => {
     if (open) {
       triggerRef.current = document.activeElement as HTMLElement;
+      setConnectError(null);
+      setConnectingId(null);
     } else {
       triggerRef.current?.focus();
     }
@@ -393,6 +400,26 @@ export function WalletSelectorModal({
 
   useFocusTrap(modalRef, open);
   useEscapeKey(onClose, open);
+
+  const handleSelect = useCallback(
+    async (walletId: WalletId) => {
+      setConnectError(null);
+      setConnectingId(walletId);
+      try {
+        // Trigger the WalletProvider connection directly so the modal can
+        // surface unavailable-extension / network-mismatch states.
+        await wallet.connect(walletId);
+        onSelect(walletId);
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : "Unable to connect wallet";
+        setConnectError(message);
+      } finally {
+        setConnectingId(null);
+      }
+    },
+    [wallet, onSelect]
+  );
 
   const bg = dark ? "#1F2937" : "#FFFFFF";
   const border = dark ? "#374151" : "#E5E7EB";
@@ -496,10 +523,53 @@ export function WalletSelectorModal({
           </button>
         </div>
 
+        {/* Network mismatch banner */}
+        {wallet.networkMismatch && (
+          <div
+            role="alert"
+            style={{
+              marginBlockEnd: 14,
+              paddingBlock: 10,
+              paddingInline: 12,
+              borderRadius: 8,
+              background: dark ? "#431407" : "#FFF7ED",
+              border: `1px solid ${dark ? "#FB923C" : "#F97316"}`,
+              color: dark ? "#FFEDD5" : "#7C2D12",
+              fontSize: 12,
+              lineHeight: 1.5,
+            }}
+          >
+            Your wallet is connected to a different Stellar network than this app.
+            Signing is blocked until the networks match — switch networks in your
+            wallet and reconnect.
+          </div>
+        )}
+
+        {/* Connection error banner */}
+        {connectError && (
+          <div
+            role="alert"
+            style={{
+              marginBlockEnd: 14,
+              paddingBlock: 10,
+              paddingInline: 12,
+              borderRadius: 8,
+              background: dark ? "#450A0A" : "#FEF2F2",
+              border: `1px solid ${dark ? "#F87171" : "#FCA5A5"}`,
+              color: dark ? "#FECACA" : "#991B1B",
+              fontSize: 12,
+              lineHeight: 1.5,
+            }}
+          >
+            {connectError}
+          </div>
+        )}
+
         {/* Featured — Passkey */}
         <button
           type="button"
-          onClick={() => onSelect("passkey")}
+          onClick={() => void handleSelect("passkey")}
+          disabled={connectingId !== null}
           style={{
             display: "flex",
             alignItems: "center",
@@ -510,7 +580,8 @@ export function WalletSelectorModal({
             background: passKeyBg,
             border: "none",
             borderRadius: 10,
-            cursor: "pointer",
+            cursor: connectingId !== null ? "wait" : "pointer",
+            opacity: connectingId !== null && connectingId !== "passkey" ? 0.6 : 1,
             marginBlockEnd: 16,
             textAlign: "start",
           }}
@@ -518,7 +589,9 @@ export function WalletSelectorModal({
           <PasskeyIcon color="#ffffff" />
           <div>
             <div style={{ fontSize: 15, fontWeight: 700, color: "#ffffff" }}>
-              Continue with Passkey
+              {connectingId === "passkey"
+                ? "Connecting…"
+                : "Continue with Passkey"}
             </div>
             <div style={{ fontSize: 12, color: "rgba(255,255,255,0.75)", marginBlockStart: 2 }}>
               {passkeySubLabel(platform)} · No seed phrase needed
@@ -560,7 +633,9 @@ export function WalletSelectorModal({
                 tileBorder={border}
                 textPrimary={textPrimary}
                 textMuted={textMuted}
-                onSelect={onSelect}
+                connecting={connectingId === wallet.id}
+                disabled={connectingId !== null}
+                onSelect={(id) => void handleSelect(id)}
               />
             );
           })}
@@ -634,6 +709,8 @@ interface WalletTileProps {
   tileBorder: string;
   textPrimary: string;
   textMuted: string;
+  connecting?: boolean;
+  disabled?: boolean;
   onSelect: (id: WalletId) => void;
 }
 
@@ -646,6 +723,8 @@ function WalletTile({
   tileBorder,
   textPrimary,
   textMuted,
+  connecting = false,
+  disabled = false,
   onSelect,
 }: WalletTileProps) {
   const [hovered, setHovered] = useState(false);
@@ -662,6 +741,7 @@ function WalletTile({
     <button
       type="button"
       onClick={handleClick}
+      disabled={disabled}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
       onFocus={() => setHovered(true)}
@@ -680,7 +760,8 @@ function WalletTile({
         background: hovered ? tileHoverBg : tileBg,
         border: `1px solid ${tileBorder}`,
         borderRadius: 8,
-        cursor: "pointer",
+        cursor: disabled ? "wait" : "pointer",
+        opacity: disabled && !connecting ? 0.6 : 1,
         textAlign: "start",
         transition: "background 0.15s",
         position: "relative",
@@ -689,7 +770,7 @@ function WalletTile({
       {wallet.logo}
       <div style={{ flex: 1, minWidth: 0 }}>
         <div style={{ fontSize: 14, fontWeight: 600, color: textPrimary }}>
-          {wallet.name}
+          {connecting ? "Connecting…" : wallet.name}
         </div>
         <div style={{ fontSize: 11, color: textMuted, marginBlockStart: 1 }}>
           {desktopOnly ? "Desktop only" : wallet.description}
