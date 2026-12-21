@@ -8,6 +8,9 @@ import {
 import { validateWebhookUrl } from '@/utils/validation'
 import { maskSecret } from '@/utils/validation'
 import { Badge } from '@/components/ui/badge'
+import { ConfirmActionModal } from '@/components/ui/ConfirmActionModal'
+import { useContract } from '@/hooks/useContract'
+import { useWallet } from '@/hooks/useWallet'
 
 export function WebhookManager() {
   const [webhooks, setWebhooks] = useState<Webhook[]>([])
@@ -28,7 +31,12 @@ export function WebhookManager() {
   const [error, setError] = useState<string | null>(null)
   const [testStatus, setTestStatus] = useState<'idle' | 'sending' | 'ok' | 'fail'>('idle')
   const [testEventId, setTestEventId] = useState<string | null>(null)
+  const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null)
+  const [deleting, setDeleting] = useState(false)
   const copyTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const deleteTriggerRef = useRef<HTMLButtonElement | null>(null)
+  const { contract, ledgerTimestamp } = useContract()
+  const { signTransaction } = useWallet()
 
   const isProduction = typeof location !== 'undefined' && location.protocol === 'https:'
 
@@ -135,16 +143,39 @@ export function WebhookManager() {
     }
   }
 
-  const handleDelete = async (id: string) => {
-    if (!window.confirm('Delete this webhook? This cannot be undone.')) return
+  const requestDelete = (id: string, trigger: HTMLButtonElement | null) => {
+    deleteTriggerRef.current = trigger
+    setPendingDeleteId(id)
+  }
+
+  const closeDeleteModal = () => {
+    setPendingDeleteId(null)
+    const trigger = deleteTriggerRef.current
+    deleteTriggerRef.current = null
+    if (trigger && typeof trigger.focus === 'function') {
+      trigger.focus()
+    }
+  }
+
+  const handleDelete = async () => {
+    const id = pendingDeleteId
+    if (!id || deleting) return
+    setDeleting(true)
     setLoading(true)
     try {
       await merchantApi.deleteWebhook(id)
       await fetchWebhooks()
       if (selectedId === id) setSelectedId(null)
+      setPendingDeleteId(null)
+      const trigger = deleteTriggerRef.current
+      deleteTriggerRef.current = null
+      if (trigger && typeof trigger.focus === 'function') {
+        trigger.focus()
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to delete webhook')
     } finally {
+      setDeleting(false)
       setLoading(false)
     }
   }
@@ -165,9 +196,17 @@ export function WebhookManager() {
     setAuthLoading(true)
     setError(null)
     try {
+      if (!contract || !signTransaction) {
+        setError('Connect a wallet and configure the contract provider before authenticating.')
+        return
+      }
       // SEP-10 / SEP-53 challenge: merchant signs a challenge with their wallet.
-      // Mock: simulate a wallet signature request.
-      await new Promise((resolve) => setTimeout(resolve, 800))
+      const challenge = `gridpay-webhook-auth:${ledgerTimestamp ?? Date.now()}`
+      const signed = await signTransaction(challenge)
+      if (!signed) {
+        setError('Wallet signature was rejected.')
+        return
+      }
       setWalletAuthenticated(true)
     } catch {
       setError('Wallet authentication failed')
@@ -189,9 +228,18 @@ export function WebhookManager() {
       setError('Fresh wallet signature (SEP-10 / SEP-53) required to reveal a webhook secret.')
       return
     }
+    if (!contract || !signTransaction) {
+      setError('Connect a wallet and configure the contract provider before rotating secrets.')
+      return
+    }
     setLoading(true)
     setError(null)
     try {
+      const signature = await signTransaction(`gridpay-webhook-rotate:${webhook.id}`)
+      if (!signature) {
+        setError('Wallet signature was rejected.')
+        return
+      }
       const res = await merchantApi.rotateWebhookSecret(webhook.id)
       setRevealedSecret({ webhookId: res.webhook.id, secret: res.secret })
       setAcknowledged(false)
@@ -205,9 +253,19 @@ export function WebhookManager() {
 
   const handleTestEvent = async () => {
     if (!selectedId) return
+    if (!contract || !signTransaction) {
+      setError('Connect a wallet and configure the contract provider before dispatching test events.')
+      return
+    }
     setTestStatus('sending')
     setTestEventId(null)
     try {
+      const signature = await signTransaction(`gridpay-webhook-test:${selectedId}`)
+      if (!signature) {
+        setTestStatus('fail')
+        setError('Wallet signature was rejected.')
+        return
+      }
       const res = await merchantApi.sendTestEvent(selectedId)
       setTestStatus('ok')
       setTestEventId(res.eventId)
@@ -416,7 +474,7 @@ export function WebhookManager() {
                         )}
                         <button
                           className="btn btn-danger btn-sm"
-                          onClick={() => handleDelete(wh.id)}
+                          onClick={(e) => requestDelete(wh.id, e.currentTarget)}
                           disabled={loading || saving}
                         >
                           Delete
@@ -482,7 +540,17 @@ export function WebhookManager() {
         </section>
       )}
 
-      {!walletAuthenticated && !authLoading && error && error.includes('SEP-10') ? null : null}
+      <ConfirmActionModal
+        open={pendingDeleteId !== null}
+        title="Delete webhook"
+        message="Delete this webhook? This cannot be undone."
+        confirmLabel="Delete webhook"
+        cancelLabel="Cancel"
+        destructive
+        busy={deleting}
+        onConfirm={handleDelete}
+        onCancel={closeDeleteModal}
+      />
     </section>
   )
 }
