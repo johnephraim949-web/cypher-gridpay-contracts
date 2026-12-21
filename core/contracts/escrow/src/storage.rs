@@ -214,15 +214,24 @@ where
     env.crypto().sha256(&record.clone().to_xdr(env)).to_bytes()
 }
 
+/// Returned when all 2^`MERKLE_TREE_DEPTH` accumulator leaves are used.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ArchiveAccumulatorFull;
+
 /// Appends a leaf to the accumulator and returns its index.
 ///
-/// # Panics
-/// Panics once all 2^`MERKLE_TREE_DEPTH` leaves are used.
-pub fn append_archived_leaf(env: &Env, leaf: BytesN<32>) -> u64 {
+/// # Errors
+/// Returns `ArchiveAccumulatorFull` once all 2^`MERKLE_TREE_DEPTH` leaves
+/// are used.
+#[cfg_attr(not(test), deny(clippy::panic, clippy::unwrap_used, clippy::expect_used))]
+pub fn append_archived_leaf(
+    env: &Env,
+    leaf: BytesN<32>,
+) -> Result<u64, ArchiveAccumulatorFull> {
     let mut imt = get_merkle_frontier(env);
     let index = imt.leaf_count;
     if index >= 1u64 << MERKLE_TREE_DEPTH {
-        panic!("archived record accumulator is full");
+        return Err(ArchiveAccumulatorFull);
     }
 
     let mut node = leaf;
@@ -242,7 +251,7 @@ pub fn append_archived_leaf(env: &Env, leaf: BytesN<32>) -> u64 {
     imt.root = node;
     imt.leaf_count += 1;
     set_persistent(env, &MERKLE_FRONTIER_KEY, &imt);
-    index
+    Ok(index)
 }
 
 /// Checks that `leaf_hash` sits at `index` under the current root, given its

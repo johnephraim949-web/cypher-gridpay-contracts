@@ -886,7 +886,11 @@ fn test_merkle_accumulator_1000_leaves_and_inclusion_proofs() {
         .collect();
     env.as_contract(&contract_id, || {
         for (i, leaf) in leaves.iter().enumerate() {
-            assert_eq!(storage::append_archived_leaf(&env, leaf.clone()), i as u64);
+            assert_eq!(
+                storage::append_archived_leaf(&env, leaf.clone())
+                    .expect("accumulator not full"),
+                i as u64
+            );
         }
     });
 

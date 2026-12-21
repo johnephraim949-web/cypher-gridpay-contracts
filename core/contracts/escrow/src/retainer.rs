@@ -146,7 +146,8 @@ impl EscrowContract {
 
         let config = Self::get_escrow_fee_config(env.clone());
         let fee = if config.enabled {
-            fixed_math::mul_div_ceil_or_panic(&env, amount, config.fee_bps, 10_000)
+            fixed_math::mul_div_ceil(&env, amount, config.fee_bps, 10_000)
+                .map_err(|_| Error::Basic(BasicError::ArithmeticOverflow))?
         } else {
             0
         };
