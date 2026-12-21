@@ -19,6 +19,15 @@ export function PayoutScheduleCard() {
     { value: 'BTC', label: 'BTC' },
   ]
 
+  const FREQUENCIES: readonly PayoutSchedule['frequency'][] = ['daily', 'weekly', 'monthly']
+
+  const isFrequency = (value: string): value is PayoutSchedule['frequency'] =>
+    (FREQUENCIES as readonly string[]).includes(value)
+
+  const isSettlementAsset = (value: string): value is SettlementAsset =>
+    ASSETS.some((a) => a.value === value)
+=======
+
   const fetchSchedule = useCallback(async () => {
     setError(null)
     try {
@@ -142,7 +151,13 @@ export function PayoutScheduleCard() {
                 <label style={{ display: 'block', fontSize: '0.85rem', fontWeight: 600, color: '#374151' }}>
                   Frequency
                 </label>
-                <select value={editFreq} onChange={(e) => setEditFreq(e.target.value as any)} disabled={saving}>
+                <select
+                  value={editFreq}
+                  onChange={(e) => {
+                    if (isFrequency(e.target.value)) setEditFreq(e.target.value)
+                  }}
+                  disabled={saving}
+                >
                   <option value="daily">Daily</option>
                   <option value="weekly">Weekly</option>
                   <option value="monthly">Monthly</option>
@@ -165,7 +180,13 @@ export function PayoutScheduleCard() {
                 <label style={{ display: 'block', fontSize: '0.85rem', fontWeight: 600, color: '#374151' }}>
                   Settlement asset
                 </label>
-                <select value={editAsset} onChange={(e) => setEditAsset(e.target.value as any)} disabled={saving}>
+                <select
+                  value={editAsset}
+                  onChange={(e) => {
+                    if (isSettlementAsset(e.target.value)) setEditAsset(e.target.value)
+                  }}
+                  disabled={saving}
+                >
                   {ASSETS.map((a) => (
                     <option key={a.value} value={a.value}>
                       {a.label}

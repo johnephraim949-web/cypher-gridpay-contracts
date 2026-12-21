@@ -10,5 +10,11 @@
     "path": "dist/assets/index-*.js",
     "gzip": true,
     "limit": "250 KB"
+  },
+  {
+    "name": "Web app entry chunk (gzip)",
+    "path": "dist/assets/entry-*.js",
+    "gzip": true,
+    "limit": "250 KB"
   }
 ]

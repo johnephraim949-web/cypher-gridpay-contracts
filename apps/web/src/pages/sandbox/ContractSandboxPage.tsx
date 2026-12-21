@@ -2,12 +2,22 @@ import React, { useState } from "react";
 import SnippetGenerator, { safeStringify } from "../../components/sandbox/SnippetGenerator";
 import TestnetFaucetBar from "../../components/sandbox/TestnetFaucetBar";
 
-const NETWORK = (import.meta as any)?.env?.VITE_STELLAR_NETWORK ?? "testnet";
+interface ImportMetaEnv {
+  readonly VITE_STELLAR_NETWORK?: string;
+}
+
+interface ImportMeta {
+  readonly env?: ImportMetaEnv;
+}
+
+const NETWORK = import.meta.env?.VITE_STELLAR_NETWORK ?? "testnet";
+
+type SandboxArgValue = string | number | bigint | boolean | null | undefined;
 
 interface MethodConfig {
   name: string;
   type: "read" | "write";
-  sampleArgs: Record<string, unknown>;
+  sampleArgs: Record<string, SandboxArgValue>;
   description: string;
 }
 
@@ -146,7 +156,7 @@ export default function ContractSandboxPage() {
   const [argsJson, setArgsJson] = useState<string>(
     safeStringify(CONTRACT_DEFINITIONS.Payment.methods[0].sampleArgs, 2)
   );
-  const [parsedArgs, setParsedArgs] = useState<Record<string, unknown>>(
+  const [parsedArgs, setParsedArgs] = useState<Record<string, SandboxArgValue>>(
     CONTRACT_DEFINITIONS.Payment.methods[0].sampleArgs
   );
   const [executionResult, setExecutionResult] = useState<unknown>(null);
@@ -199,8 +209,25 @@ export default function ContractSandboxPage() {
   const handleArgsTextChange = (text: string) => {
     setArgsJson(text);
     try {
-      const parsed = JSON.parse(text);
-      setParsedArgs(parsed);
+      const parsed: unknown = JSON.parse(text);
+      if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
+        const normalized: Record<string, SandboxArgValue> = {};
+        for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+          if (
+            value === null ||
+            value === undefined ||
+            typeof value === "string" ||
+            typeof value === "number" ||
+            typeof value === "boolean" ||
+            typeof value === "bigint"
+          ) {
+            normalized[key] = value;
+          } else {
+            normalized[key] = JSON.stringify(value);
+          }
+        }
+        setParsedArgs(normalized);
+      }
     } catch {
       // Allow live editing while JSON is temporarily incomplete
     }
