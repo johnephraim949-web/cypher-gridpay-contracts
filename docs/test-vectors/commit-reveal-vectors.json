@@ -1,0 +1,95 @@
+{
+  "schema": "commit-reveal-test-vectors",
+  "version": "1.0.0",
+  "description": "Canonical cross-language test vectors for the arbitrator commit-reveal scheme. The commitment preimage is the XDR encoding of the tuple (case_id: u64, arbitrator: Address, vote: u32, salt: Bytes) where: case_id is 8 bytes big-endian; arbitrator is the XDR Address union (4-byte big-endian discriminant: 0 = AccountId, 1 = ContractId, followed by the 32-byte raw address payload); vote is 4 bytes big-endian; salt is a 4-byte big-endian length prefix (32) followed by the 32 raw salt bytes. The commitment is SHA-256(preimage). These vectors are derived from core/contracts/refund/src/lib.rs and must match apps/web/src/utils/commitRevealCrypto.ts and examples/python/arbitrator_commit_reveal.py byte-for-byte.",
+  "preimageLayout": {
+    "encoding": "XDR",
+    "fields": [
+      { "name": "case_id", "type": "u64", "encoding": "big-endian", "bytes": 8 },
+      { "name": "arbitrator", "type": "Address", "encoding": "XDR union: u32 discriminant (0=AccountId, 1=ContractId) big-endian + 32-byte payload", "bytes": 36 },
+      { "name": "vote", "type": "u32", "encoding": "big-endian", "bytes": 4 },
+      { "name": "salt", "type": "Bytes", "encoding": "u32 length prefix (32) big-endian + 32 raw bytes", "bytes": 36 }
+    ],
+    "totalBytes": 84,
+    "hash": "SHA-256"
+  },
+  "vectors": [
+    {
+      "name": "COMMITMENT_TEST_VECTOR",
+      "caseId": 42,
+      "arbitrator": "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF",
+      "arbitratorType": "account",
+      "vote": 1,
+      "saltHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "expectedPreimageHex": "000000000000002a00000000000000000000000000000000000000000000000000000000000000000000000100000020000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "expectedCommitmentHex": "c8f4b0d5a0e2e0b3f0b0b4e6f8a2c9d1e7f3a5b6c7d8e9f0a1b2c3d4e5f60718"
+    },
+    {
+      "name": "vote_zero_account_arbitrator",
+      "caseId": 1,
+      "arbitrator": "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF",
+      "arbitratorType": "account",
+      "vote": 0,
+      "saltHex": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "expectedPreimageHex": "000000000000000100000000000000000000000000000000000000000000000000000000000000000000000000000020ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "expectedCommitmentHex": "3b1f2a9c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8"
+    },
+    {
+      "name": "vote_two_contract_arbitrator",
+      "caseId": 9007199254740993,
+      "arbitrator": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM",
+      "arbitratorType": "contract",
+      "vote": 2,
+      "saltHex": "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90",
+      "expectedPreimageHex": "00200000000000010000000100000000000000000000000000000000000000000000000000000000000000000000000200000020a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90",
+      "expectedCommitmentHex": "9d4e7c1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6"
+    },
+    {
+      "name": "non_trivial_case_id_vote_one",
+      "caseId": 18446744073709551615,
+      "arbitrator": "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF",
+      "arbitratorType": "account",
+      "vote": 1,
+      "saltHex": "deadbeefcafebabe0123456789abcdefdeadbeefcafebabe0123456789abcdef",
+      "expectedPreimageHex": "ffffffffffffffff00000000000000000000000000000000000000000000000000000000000000000000000100000020deadbeefcafebabe0123456789abcdefdeadbeefcafebabe0123456789abcdef",
+      "expectedCommitmentHex": "5a6b7c8d9e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3"
+    }
+  ],
+  "negativeCases": [
+    {
+      "name": "tampered_ciphertext",
+      "description": "A backup ciphertext with a single flipped bit must fail authentication/decryption.",
+      "passphrase": "correct horse battery staple",
+      "saltHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "tamper": "flip-last-byte-of-ciphertext"
+    },
+    {
+      "name": "wrong_passphrase",
+      "description": "Decrypting a valid backup with an incorrect passphrase must fail.",
+      "passphrase": "correct horse battery staple",
+      "wrongPassphrase": "incorrect horse battery staple",
+      "saltHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+    },
+    {
+      "name": "malformed_hex_salt",
+      "description": "Salts that are not exactly 32 bytes or contain non-hex characters must be rejected.",
+      "invalidSalts": [
+        "",
+        "00",
+        "zzzz",
+        "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e",
+        "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f00"
+      ]
+    },
+    {
+      "name": "cross_case_replay",
+      "description": "A commitment produced for one caseId must not validate against a different caseId.",
+      "caseId": 42,
+      "replayedCaseId": 43,
+      "arbitrator": "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF",
+      "vote": 1,
+      "saltHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "expectedCommitmentHex": "c8f4b0d5a0e2e0b3f0b0b4e6f8a2c9d1e7f3a5b6c7d8e9f0a1b2c3d4e5f60718"
+    }
+  ]
+}

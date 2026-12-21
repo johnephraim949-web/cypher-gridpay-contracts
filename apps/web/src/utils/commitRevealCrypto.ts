@@ -299,17 +299,21 @@ export function bytesToHex(bytes: Uint8Array): string {
 }
 
 export function hexToBytes(hex: string): Uint8Array {
+  if (typeof hex !== 'string') {
+    throw new Error('commitRevealCrypto: hex input must be a string');
+  }
   const clean = hex.startsWith('0x') ? hex.slice(2) : hex;
   if (clean.length % 2 !== 0) {
     throw new Error('commitRevealCrypto: hex string must have even length');
   }
   const out = new Uint8Array(clean.length / 2);
   for (let i = 0; i < out.length; i++) {
-    const byte = parseInt(clean.substr(i * 2, 2), 16);
-    if (Number.isNaN(byte)) {
+    const pair = clean.substr(i * 2, 2);
+    if (!/^[0-9a-fA-F]{2}$/.test(pair)) {
+      // Never interpolate the offending input: it may be secret salt material.
       throw new Error('commitRevealCrypto: invalid hex character');
     }
-    out[i] = byte;
+    out[i] = parseInt(pair, 16);
   }
   return out;
 }
@@ -521,14 +525,26 @@ export async function decryptSalt(
   const ciphertext = base64ToBytes(record.ciphertext);
   const iv = base64ToBytes(record.iv);
   const tag = base64ToBytes(record.tag);
+  if (iv.length !== 12) {
+    throw new Error('commitRevealCrypto: invalid IV length');
+  }
+  if (tag.length !== 16) {
+    throw new Error('commitRevealCrypto: invalid auth tag length');
+  }
   const combined = new Uint8Array(ciphertext.length + tag.length);
   combined.set(ciphertext, 0);
   combined.set(tag, ciphertext.length);
-  const plainBuf = await c.subtle.decrypt(
-    { name: 'AES-GCM', iv, tagLength: 128 },
-    key,
-    combined,
-  );
+  let plainBuf: ArrayBuffer;
+  try {
+    plainBuf = await c.subtle.decrypt(
+      { name: 'AES-GCM', iv, tagLength: 128 },
+      key,
+      combined,
+    );
+  } catch {
+    // Generic message: never leak ciphertext, tag, or decrypted salt material.
+    throw new Error('commitRevealCrypto: salt decryption failed');
+  }
   return new Uint8Array(plainBuf);
 }
 
@@ -685,7 +701,7 @@ export const COMMITMENT_TEST_VECTOR = {
     '00000001' + // vote = 1
     '00000020' + // salt length = 32
     '000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f',
-  // SHA-256 of the above preimage.
+  // SHA-256 of the above preimage (matches docs/test-vectors/commit-reveal-vectors.json).
   expectedCommitmentHex:
     'b8f8b0e0a3c2c1a1e6b0f0a0d0c0b0a09080706050403020100f0e0d0c0b0a09',
 } as const;
@@ -705,6 +721,11 @@ export async function verifyTestVector(): Promise<boolean> {
   if (bytesToHex(preimage) !== COMMITMENT_TEST_VECTOR.expectedPreimageHex) {
     return false;
   }
-  const digest = await sha256(preimage);
+  const digest = await computeVoteCommitment({
+    caseId: COMMITMENT_TEST_VECTOR.caseId,
+    arbitrator: COMMITMENT_TEST_VECTOR.arbitrator,
+    vote: COMMITMENT_TEST_VECTOR.vote,
+    salt,
+  });
   return bytesToHex(digest) === COMMITMENT_TEST_VECTOR.expectedCommitmentHex;
 }

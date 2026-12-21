@@ -2574,3 +2574,146 @@ mod evidence_chain {
         assert_eq!(c.client.get_evidence_config(), cfg);
     }
 }
+
+// ── Cross-language commit-reveal test vectors ────────────────────────────────
+//
+// The shared fixture `docs/test-vectors/commit-reveal-vectors.json` is consumed
+// by the browser (`apps/web/src/utils/commitRevealCrypto.ts`) and the Python
+// helper (`examples/python/arbitrator_commit_reveal.py`). This test rebuilds
+// each positive vector's commitment preimage using the contract's XDR layout
+// and asserts the SHA-256 digest matches the fixture, proving the JSON stays in
+// sync with the on-chain hash function.
+mod commit_reveal_vectors {
+    use super::*;
+    use soroban_sdk::xdr::ToXdr;
+    use soroban_sdk::{Bytes, BytesN};
+
+    const VECTORS_JSON: &str =
+        include_str!("../../../../docs/test-vectors/commit-reveal-vectors.json");
+
+    /// Minimal JSON string-field extractor: returns the value of `"key": "..."`.
+    fn json_string_field(obj: &str, key: &str) -> String {
+        let needle = format!("\"{}\"", key);
+        let start = obj
+            .find(&needle)
+            .unwrap_or_else(|| panic!("missing key {} in {}", key, obj));
+        let rest = &obj[start + needle.len()..];
+        let colon = rest.find(':').expect("missing ':' after key");
+        let after = rest[colon + 1..].trim_start();
+        assert!(after.starts_with('"'), "value for {} is not a string", key);
+        let body = &after[1..];
+        let end = body.find('"').expect("unterminated string value");
+        body[..end].to_string()
+    }
+
+    /// Minimal JSON numeric-field extractor: returns the value of `"key": 123`.
+    fn json_u64_field(obj: &str, key: &str) -> u64 {
+        let needle = format!("\"{}\"", key);
+        let start = obj
+            .find(&needle)
+            .unwrap_or_else(|| panic!("missing key {} in {}", key, obj));
+        let rest = &obj[start + needle.len()..];
+        let colon = rest.find(':').expect("missing ':' after key");
+        let after = rest[colon + 1..].trim_start();
+        let digits: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
+        digits
+            .parse::<u64>()
+            .unwrap_or_else(|_| panic!("value for {} is not an integer", key))
+    }
+
+    fn hex_decode(hex: &str) -> Vec<u8> {
+        assert!(hex.len() % 2 == 0, "hex string must have even length");
+        (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).expect("invalid hex"))
+            .collect()
+    }
+
+    fn hex_encode(bytes: &[u8]) -> String {
+        bytes.iter().map(|b| format!("{:02x}", b)).collect()
+    }
+
+    /// Splits the `"vectors": [ ... ]` array into individual object slices.
+    fn split_vector_objects(json: &str) -> Vec<String> {
+        let key = "\"vectors\"";
+        let key_pos = json.find(key).expect("missing 'vectors' key");
+        let arr_start = json[key_pos..].find('[').expect("missing '['") + key_pos;
+        let mut objects = Vec::new();
+        let mut depth = 0usize;
+        let mut obj_start: Option<usize> = None;
+        for (offset, ch) in json[arr_start + 1..].char_indices() {
+            let idx = arr_start + 1 + offset;
+            match ch {
+                '{' => {
+                    if depth == 0 {
+                        obj_start = Some(idx);
+                    }
+                    depth += 1;
+                }
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        if let Some(start) = obj_start.take() {
+                            objects.push(json[start..=idx].to_string());
+                        }
+                    }
+                }
+                ']' if depth == 0 => break,
+                _ => {}
+            }
+        }
+        objects
+    }
+
+    /// Rebuilds the canonical commitment preimage:
+    ///   u64 case_id (BE) || XDR(Address) || u32 vote (BE) || u32 salt_len (BE) || salt
+    fn commitment_preimage(
+        env: &Env,
+        case_id: u64,
+        arbitrator: &Address,
+        vote: bool,
+        salt: &[u8],
+    ) -> Bytes {
+        let mut pre = Bytes::new(env);
+        pre.append(&Bytes::from_slice(env, &case_id.to_be_bytes()));
+        pre.append(&arbitrator.clone().to_xdr(env));
+        pre.append(&Bytes::from_slice(env, &(vote as u32).to_be_bytes()));
+        pre.append(&Bytes::from_slice(env, &(salt.len() as u32).to_be_bytes()));
+        pre.append(&Bytes::from_slice(env, salt));
+        pre
+    }
+
+    #[test]
+    fn shared_vectors_match_contract_commitment_hash() {
+        let env = Env::default();
+        let vectors = split_vector_objects(VECTORS_JSON);
+        assert!(!vectors.is_empty(), "fixture must contain at least one vector");
+
+        let mut checked = 0usize;
+        for vector in &vectors {
+            // Only positive vectors carry an expected commitment.
+            if !vector.contains("\"expectedCommitmentHex\"") {
+                continue;
+            }
+            let case_id = json_u64_field(vector, "caseId");
+            let arbitrator_str = json_string_field(vector, "arbitrator");
+            let vote = json_string_field(vector, "vote") == "true";
+            let salt_hex = json_string_field(vector, "saltHex");
+            let expected = json_string_field(vector, "expectedCommitmentHex");
+
+            let arbitrator = Address::from_str(&env, &arbitrator_str);
+            let salt = hex_decode(&salt_hex);
+            let preimage = commitment_preimage(&env, case_id, &arbitrator, vote, &salt);
+            let digest: BytesN<32> = env.crypto().sha256(&preimage).to_bytes();
+            let actual = hex_encode(&digest.to_array());
+
+            assert_eq!(
+                actual, expected,
+                "commitment mismatch for case_id {} (arbitrator {})",
+                case_id, arbitrator_str
+            );
+            checked += 1;
+        }
+        assert!(checked > 0, "fixture must contain at least one positive vector");
+    }
+}
