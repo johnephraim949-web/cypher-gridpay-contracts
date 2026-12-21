@@ -795,3 +795,356 @@ fn test_unpause_all_clears_cascade_metadata() {
         .all(|state| !state.paused && state.cascaded_from.is_none()));
     assert_eq!(all_paused(&s), [false, false, false]);
 }
+
+// ── Typed system status (issue #575) ────────────────────────────────────────
+
+#[test]
+fn test_get_system_status_uninitialized_returns_typed_error() {
+    let s = setup_uninitialized();
+    assert_eq!(
+        s.client().try_get_system_status(),
+        Err(Ok(Error::NotInitialized))
+    );
+}
+
+#[test]
+fn test_get_system_status_reports_paused_peer_without_panicking() {
+    let s = setup();
+    s.client().emergency_pause_all(&s.pauser, &s.reason());
+    let status = s.client().get_system_status();
+    assert!(status.payment_paused);
+    assert!(status.escrow_paused);
+    assert!(status.refund_paused);
+}
+
+// ── Governance timelock (issue #574) ────────────────────────────────────────
+
+fn advance_ledgers(s: &Setup, ledgers: u64) {
+    s.env
+        .ledger()
+        .with_mut(|l| l.sequence_number += ledgers as u32);
+}
+
+#[test]
+fn test_governance_queue_rejects_short_delay_and_out_of_bounds() {
+    let s = setup();
+    let c = s.client();
+    assert_eq!(
+        c.try_queue_governance_proposal(
+            &s.admin,
+            &ProtocolParameter::MaxFeeBps,
+            &110,
+            &(MIN_TIMELOCK_DELAY_LEDGERS - 1),
+        ),
+        Err(Ok(Error::TimelockDelayTooShort))
+    );
+    assert_eq!(
+        c.try_queue_governance_proposal(
+            &s.admin,
+            &ProtocolParameter::MaxFeeBps,
+            &9_900,
+            &MIN_TIMELOCK_DELAY_LEDGERS,
+        ),
+        Err(Ok(Error::ParameterOutOfBounds))
+    );
+    // Only the stored admin may queue.
+    assert_eq!(
+        c.try_queue_governance_proposal(
+            &s.pauser,
+            &ProtocolParameter::MaxFeeBps,
+            &110,
+            &MIN_TIMELOCK_DELAY_LEDGERS,
+        ),
+        Err(Ok(Error::Unauthorized))
+    );
+}
+
+#[test]
+fn test_governance_premature_execution_rejected_then_succeeds() {
+    let s = setup();
+    let c = s.client();
+    let id = c.queue_governance_proposal(
+        &s.admin,
+        &ProtocolParameter::MaxFeeBps,
+        &110,
+        &MIN_TIMELOCK_DELAY_LEDGERS,
+    );
+    let proposal = c.get_governance_proposal(&id);
+    assert_eq!(proposal.status, ProposalStatus::Queued);
+    assert_eq!(
+        proposal.eta_ledger,
+        proposal.queued_at_ledger + MIN_TIMELOCK_DELAY_LEDGERS
+    );
+
+    // Premature execution is rejected and changes nothing.
+    assert_eq!(
+        c.try_execute_governance_proposal(&s.admin, &id),
+        Err(Ok(Error::GovernanceTimelockActive))
+    );
+    assert_eq!(c.get_protocol_parameters().max_fee_bps, 100);
+
+    // After the timelock the queued parameter sync executes.
+    advance_ledgers(&s, MIN_TIMELOCK_DELAY_LEDGERS);
+    let params = c.execute_governance_proposal(&s.admin, &id);
+    assert_eq!(params.max_fee_bps, 110);
+    assert_eq!(c.get_protocol_parameters().max_fee_bps, 110);
+    assert_eq!(
+        c.get_governance_proposal(&id).status,
+        ProposalStatus::Executed
+    );
+
+    // Re-execution is rejected.
+    assert_eq!(
+        c.try_execute_governance_proposal(&s.admin, &id),
+        Err(Ok(Error::GovernanceProposalNotQueued))
+    );
+}
+
+#[test]
+fn test_governance_guardian_veto_blocks_execution() {
+    let s = setup();
+    let c = s.client();
+    let id = c.queue_governance_proposal(
+        &s.admin,
+        &ProtocolParameter::MaxFeeBps,
+        &110,
+        &MIN_TIMELOCK_DELAY_LEDGERS,
+    );
+
+    // The admin who proposed it is not the guardian and cannot veto; the
+    // pauser is the default guardian.
+    assert_eq!(c.get_governance_guardian(), Some(s.pauser.clone()));
+    assert_eq!(
+        c.try_veto_governance_proposal(&s.admin, &id, &s.reason()),
+        Err(Ok(Error::Unauthorized))
+    );
+
+    c.veto_governance_proposal(&s.pauser, &id, &s.reason());
+    let proposal = c.get_governance_proposal(&id);
+    assert_eq!(proposal.status, ProposalStatus::Vetoed);
+    assert_eq!(proposal.vetoed_by, Some(s.pauser.clone()));
+
+    advance_ledgers(&s, MIN_TIMELOCK_DELAY_LEDGERS);
+    assert_eq!(
+        c.try_execute_governance_proposal(&s.admin, &id),
+        Err(Ok(Error::GovernanceProposalNotQueued))
+    );
+    assert_eq!(c.get_protocol_parameters().max_fee_bps, 100);
+}
+
+#[test]
+fn test_governance_designated_guardian_replaces_pauser() {
+    let s = setup();
+    let c = s.client();
+    let guardian = Address::generate(&s.env);
+    c.set_governance_guardian(&s.admin, &guardian);
+    assert_eq!(c.get_governance_guardian(), Some(guardian.clone()));
+
+    let id = c.queue_governance_proposal(
+        &s.admin,
+        &ProtocolParameter::MaxSlippageBps,
+        &110,
+        &MIN_TIMELOCK_DELAY_LEDGERS,
+    );
+    assert_eq!(
+        c.try_veto_governance_proposal(&s.pauser, &id, &s.reason()),
+        Err(Ok(Error::Unauthorized))
+    );
+    c.veto_governance_proposal(&guardian, &id, &s.reason());
+    assert_eq!(
+        c.get_governance_proposal(&id).status,
+        ProposalStatus::Vetoed
+    );
+}
+
+#[test]
+fn test_governance_proposal_expires() {
+    let s = setup();
+    let c = s.client();
+    let id = c.queue_governance_proposal(
+        &s.admin,
+        &ProtocolParameter::MaxFeeBps,
+        &110,
+        &MIN_TIMELOCK_DELAY_LEDGERS,
+    );
+    advance_ledgers(
+        &s,
+        MIN_TIMELOCK_DELAY_LEDGERS + GOVERNANCE_PROPOSAL_VALIDITY_LEDGERS + 1,
+    );
+    assert_eq!(
+        c.get_governance_proposal(&id).status,
+        ProposalStatus::Expired
+    );
+    assert_eq!(
+        c.try_execute_governance_proposal(&s.admin, &id),
+        Err(Ok(Error::GovernanceProposalExpired))
+    );
+    assert_eq!(
+        c.try_veto_governance_proposal(&s.pauser, &id, &s.reason()),
+        Err(Ok(Error::GovernanceProposalExpired))
+    );
+    assert_eq!(c.get_protocol_parameters().max_fee_bps, 100);
+}
+
+#[test]
+fn test_governance_unknown_proposal_rejected() {
+    let s = setup();
+    let c = s.client();
+    assert_eq!(
+        c.try_get_governance_proposal(&42),
+        Err(Ok(Error::GovernanceProposalNotFound))
+    );
+    assert_eq!(
+        c.try_execute_governance_proposal(&s.admin, &42),
+        Err(Ok(Error::GovernanceProposalNotFound))
+    );
+}
+
+// ── Harvest hardening (issue #576) ──────────────────────────────────────────
+
+#[test]
+fn test_harvest_rejects_empty_duplicate_and_over_cap_tokens() {
+    let s = setup();
+    let c = s.client();
+    assert_eq!(
+        c.try_harvest_all_protocol_fees(&s.admin, &Vec::new(&s.env), &true),
+        Err(Ok(Error::InvalidInput))
+    );
+
+    let token = Address::generate(&s.env);
+    assert_eq!(
+        c.try_harvest_all_protocol_fees(
+            &s.admin,
+            &Vec::from_array(&s.env, [token.clone(), token]),
+            &true,
+        ),
+        Err(Ok(Error::DuplicateToken))
+    );
+
+    let mut tokens = Vec::new(&s.env);
+    for _ in 0..=MAX_HARVEST_TOKENS {
+        tokens.push_back(Address::generate(&s.env));
+    }
+    assert_eq!(
+        c.try_harvest_all_protocol_fees(&s.admin, &tokens, &true),
+        Err(Ok(Error::TooManyTokens))
+    );
+}
+
+#[test]
+fn test_bps_share_u256_math_at_i128_max() {
+    let s = setup();
+    assert_eq!(bps_share(&s.env, i128::MAX, 10_000), Ok(i128::MAX));
+    assert_eq!(bps_share(&s.env, i128::MAX, 0), Ok(0));
+    assert_eq!(
+        bps_share(&s.env, -1, 5_000),
+        Err(Error::ArithmeticOverflow)
+    );
+
+    // Equal split of an i128::MAX-adjacent total: floored shares plus
+    // deterministic dust to the treasury sum back to exactly the total.
+    let config = TreasuryAllocationConfig {
+        insurance_pool_bps: 2_500,
+        arbitrator_incentive_bps: 2_500,
+        protocol_treasury_bps: 2_500,
+        operations_bps: 2_500,
+    };
+    let total = i128::MAX;
+    let (insurance, arbitrator, treasury, operations) =
+        split_harvest(&s.env, total, &config).unwrap();
+    assert_eq!(
+        insurance + arbitrator + treasury + operations,
+        total,
+        "payouts must sum to the harvested total with zero lost stroops"
+    );
+    assert!(treasury >= insurance && treasury - insurance < 4);
+}
+
+/// Admin contract whose child contracts are administered by the admin
+/// contract itself, as fee harvesting requires.
+fn setup_harvest() -> Setup {
+    let env = Env::default();
+    env.mock_all_auths();
+    let contract_id = env.register(AdminContract, ());
+    let admin = Address::generate(&env);
+    let pauser = Address::generate(&env);
+    let payment = setup_payment(&env, &contract_id);
+    let escrow = setup_escrow(&env, &contract_id);
+    let refund = setup_refund(&env, &contract_id);
+    let s = Setup {
+        env,
+        contract_id,
+        admin,
+        pauser,
+        payment,
+        escrow,
+        refund,
+    };
+    s.client()
+        .initialize(&s.admin, &s.pauser, &s.payment, &s.escrow, &s.refund);
+    let recipient = Address::generate(&s.env);
+    s.client().set_treasury_allocation(
+        &s.admin,
+        &TreasuryAllocationConfig {
+            insurance_pool_bps: 2_500,
+            arbitrator_incentive_bps: 2_500,
+            protocol_treasury_bps: 2_500,
+            operations_bps: 2_500,
+        },
+        &TreasuryRecipients {
+            insurance_pool: recipient.clone(),
+            arbitrator_pool: recipient.clone(),
+            protocol_treasury: recipient.clone(),
+            operations: recipient,
+        },
+    );
+    s
+}
+
+#[test]
+fn test_harvest_partial_failure_isolation() {
+    let s = setup_harvest();
+    let c = s.client();
+    // A generated address with no token contract behind it is the broken
+    // token; the stellar asset contract is healthy with nothing accrued.
+    let broken = Address::generate(&s.env);
+    let healthy = s
+        .env
+        .register_stellar_asset_contract_v2(s.admin.clone())
+        .address();
+
+    let reports = c.harvest_all_protocol_fees(
+        &s.admin,
+        &Vec::from_array(&s.env, [broken.clone(), healthy.clone()]),
+        &true,
+    );
+    assert_eq!(reports.len(), 2);
+    assert_eq!(reports.get(0).unwrap().outcome, TokenHarvestOutcome::Failed);
+    assert_eq!(
+        reports.get(1).unwrap().outcome,
+        TokenHarvestOutcome::Skipped
+    );
+
+    // Without continue-on-error the same broken token aborts the harvest.
+    assert_eq!(
+        c.try_harvest_all_protocol_fees(
+            &s.admin,
+            &Vec::from_array(&s.env, [broken]),
+            &false,
+        ),
+        Err(Ok(Error::FeeHarvestFailed))
+    );
+
+    // A healthy token alone harvests cleanly with nothing accrued.
+    let reports = c.harvest_all_protocol_fees(
+        &s.admin,
+        &Vec::from_array(&s.env, [healthy]),
+        &false,
+    );
+    assert_eq!(reports.len(), 1);
+    assert_eq!(
+        reports.get(0).unwrap().outcome,
+        TokenHarvestOutcome::Skipped
+    );
+    assert_eq!(reports.get(0).unwrap().total, 0);
+}
