@@ -16,6 +16,11 @@
 //!   state matches; anything else is rejected. [`end_callback`] resets it.
 //!
 //! The contract maps the `Err(())`s here to its own `ReentrantCallDetected`.
+//!
+//! This is the canonical copy shared by payment, escrow and refund through
+//! `gridpay-common` (issue #553). The refund copy had drifted only in
+//! formatting; the storage key encodings (`TemporaryKey` variant names) are
+//! unchanged, so existing lock entries keep their meaning.
 use soroban_sdk::{contracttype, Address, Env};
 
 /// Keys in temporary storage (transient: they never need to outlive a call).
@@ -61,8 +66,14 @@ impl ExternalEntry {
 
 impl Drop for ExternalEntry {
     fn drop(&mut self) {
-        self.env.storage().temporary().remove(&TemporaryKey::ReentrancyLock);
-        self.env.storage().temporary().remove(&TemporaryKey::CallContext);
+        self.env
+            .storage()
+            .temporary()
+            .remove(&TemporaryKey::ReentrancyLock);
+        self.env
+            .storage()
+            .temporary()
+            .remove(&TemporaryKey::CallContext);
     }
 }
 
@@ -94,9 +105,18 @@ pub fn current_context(env: &Env) -> CallContextState {
 pub fn accept_callback(env: &Env, expected: &CallContextState, caller: &Address) -> Result<(), ()> {
     let current = current_context(env);
     let sibling = match (&current, expected) {
-        (CallContextState::AwaitingEscrowCallback(a), CallContextState::AwaitingEscrowCallback(_))
-        | (CallContextState::AwaitingRefundCallback(a), CallContextState::AwaitingRefundCallback(_))
-        | (CallContextState::AwaitingPaymentCallback(a), CallContextState::AwaitingPaymentCallback(_)) => a,
+        (
+            CallContextState::AwaitingEscrowCallback(a),
+            CallContextState::AwaitingEscrowCallback(_),
+        )
+        | (
+            CallContextState::AwaitingRefundCallback(a),
+            CallContextState::AwaitingRefundCallback(_),
+        )
+        | (
+            CallContextState::AwaitingPaymentCallback(a),
+            CallContextState::AwaitingPaymentCallback(_),
+        ) => a,
         _ => return Err(()),
     };
     if sibling != caller {
@@ -108,4 +128,77 @@ pub fn accept_callback(env: &Env, expected: &CallContextState, caller: &Address)
 /// Clears the expected callback once the sibling call has returned.
 pub fn end_callback(env: &Env) {
     env.storage().temporary().remove(&TemporaryKey::CallContext);
+}
+
+/// Maximum permitted call depth for a fund-moving entry point: exactly one.
+/// A second acquisition while the lock is held is a reentrant call, never a
+/// nested legitimate entry, so the depth is a boolean lock rather than a
+/// counter that would admit nesting.
+pub const MAX_CALL_DEPTH: u32 = 1;
+
+/// Current fund-moving call depth: 1 while an [`ExternalEntry`] guard is
+/// held, 0 otherwise. Never exceeds [`MAX_CALL_DEPTH`].
+pub fn call_depth(env: &Env) -> u32 {
+    if is_locked(env) {
+        1
+    } else {
+        0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use soroban_sdk::{contract, contractimpl};
+
+    #[contract]
+    pub struct GuardProbe;
+
+    #[contractimpl]
+    impl GuardProbe {
+        pub fn nested_acquire_rejected(env: Env) -> bool {
+            let _guard = ExternalEntry::acquire(&env).unwrap();
+            ExternalEntry::acquire(&env).is_err() && call_depth(&env) == MAX_CALL_DEPTH
+        }
+
+        pub fn depth_when_idle(env: Env) -> u32 {
+            call_depth(&env)
+        }
+
+        pub fn callback_roundtrip(env: Env, sibling: Address) -> bool {
+            let _guard = ExternalEntry::acquire(&env).unwrap();
+            expect_callback(
+                &env,
+                CallContextState::AwaitingEscrowCallback(sibling.clone()),
+            );
+            let accepted = accept_callback(
+                &env,
+                &CallContextState::AwaitingEscrowCallback(sibling.clone()),
+                &sibling,
+            )
+            .is_ok();
+            end_callback(&env);
+            accepted
+                && accept_callback(
+                    &env,
+                    &CallContextState::AwaitingEscrowCallback(sibling.clone()),
+                    &sibling,
+                )
+                .is_err()
+        }
+    }
+
+    #[test]
+    fn guard_depth_and_callback_context() {
+        use soroban_sdk::testutils::Address as _;
+        let env = Env::default();
+        let address = env.register(GuardProbe, ());
+        let client = GuardProbeClient::new(&env, &address);
+        assert_eq!(client.depth_when_idle(), 0);
+        assert!(client.nested_acquire_rejected());
+        // The guard was dropped at the end of the call: depth is back to 0.
+        assert_eq!(client.depth_when_idle(), 0);
+        let sibling = Address::generate(&env);
+        assert!(client.callback_roundtrip(&sibling));
+    }
 }
