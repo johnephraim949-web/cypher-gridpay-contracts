@@ -99,6 +99,20 @@ export class PostgresScheduleStore implements ScheduleStore {
     await this.pool.query("DELETE FROM crank_locks WHERE lock_key = $1 AND owner = $2", [key, owner]);
   }
 
+  async renewLease(key: string, owner: string, extendMs: number, now: Date = new Date()): Promise<boolean> {
+    const expiresAt = new Date(now.getTime() + extendMs);
+    const result = await this.pool.query(
+      `UPDATE crank_locks
+          SET expires_at = $3
+        WHERE lock_key = $1
+          AND owner = $2
+          AND expires_at >= $4
+        RETURNING lock_key`,
+      [key, owner, expiresAt, now],
+    );
+    return (result.rowCount ?? 0) > 0;
+  }
+
   async recordOutcome(task: CrankTask, outcome: ExecutionOutcome, now: Date): Promise<void> {
     const client = await this.pool.connect();
     try {

@@ -53,7 +53,9 @@ services:
     metricsPath: /metrics
     env:
       CRANK_METRICS_PORT: "9464"
-    probes: tcp            # no /healthz exists; TCP on the metrics port
+    probes: http           # HTTP probes on the metrics port
+    livenessPath: /healthz
+    readinessPath: /readyz
     hpa: {enabled: false}
     pdb: {enabled: false}
     resources:

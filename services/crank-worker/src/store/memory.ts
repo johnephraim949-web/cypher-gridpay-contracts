@@ -99,6 +99,15 @@ export class MemoryScheduleStore implements ScheduleStore {
     if (existing?.owner === owner) this.locks.delete(key);
   }
 
+  async renewLease(key: string, owner: string, extendMs: number, now: Date = new Date()): Promise<boolean> {
+    const existing = this.locks.get(key);
+    if (existing === undefined) return false;
+    if (existing.owner !== owner) return false;
+    if (existing.expiresAt.getTime() <= now.getTime()) return false;
+    this.locks.set(key, { owner, expiresAt: new Date(now.getTime() + extendMs) });
+    return true;
+  }
+
   async recordOutcome(task: CrankTask, outcome: ExecutionOutcome, now: Date): Promise<void> {
     const stored = this.tasks.get(task.id);
     if (stored === undefined) return;

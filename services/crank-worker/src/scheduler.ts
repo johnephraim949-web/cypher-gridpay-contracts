@@ -7,6 +7,11 @@ import type { TaskPipeline } from "./pipeline.js";
 import type { CircuitState, ScheduleStore } from "./store/types.js";
 import type { CrankTask, ExecutionOutcome } from "./types.js";
 
+export interface LeaseHeartbeatHandle {
+  stop(): void;
+  readonly lost: boolean;
+}
+
 export interface WorkerOptions {
   store: ScheduleStore;
   pipeline: TaskPipeline;
@@ -52,15 +57,69 @@ export class CrankWorker {
   private readonly now: () => Date;
   private readonly sleep: (milliseconds: number) => Promise<void>;
   private readonly log: (message: string) => void;
+  private lastHeartbeatAt: number;
 
   constructor(private readonly options: WorkerOptions) {
     this.owner = options.owner ?? defaultWorkerOwner();
     this.now = options.now ?? (() => new Date());
     this.sleep = options.sleep ?? ((milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)));
     this.log = options.logger ?? (() => {});
+    this.lastHeartbeatAt = this.now().getTime();
+  }
+
+  /** Timestamp (ms since epoch) of the most recent scheduler loop heartbeat. */
+  get heartbeatAt(): number {
+    return this.lastHeartbeatAt;
+  }
+
+  /** Age (ms) of the scheduler loop heartbeat relative to the current clock. */
+  heartbeatAgeMs(): number {
+    return Math.max(0, this.now().getTime() - this.lastHeartbeatAt);
+  }
+
+  private startLeaseHeartbeat(taskId: string, controller: AbortController): LeaseHeartbeatHandle {
+    const intervalMs = Math.max(1, Math.floor(this.options.lockTtlMs / 3));
+    let lost = false;
+    let stopped = false;
+    let inFlight = false;
+
+    const timer = setInterval(() => {
+      if (stopped || lost || inFlight) return;
+      inFlight = true;
+      void this.options.store
+        .renewLease(taskId, this.owner, this.options.lockTtlMs)
+        .then((renewed) => {
+          if (renewed) return;
+          lost = true;
+          this.log(`crank(task=${taskId}) lease lost for owner=${this.owner}; aborting execution`);
+          this.options.metrics.recordLeaseLost();
+          controller.abort(new Error(`lease lost for task ${taskId}`));
+        })
+        .catch((error: unknown) => {
+          const message = error instanceof Error ? error.message : String(error);
+          this.log(`crank(task=${taskId}) lease renewal error: ${message}`);
+        })
+        .finally(() => {
+          inFlight = false;
+        });
+    }, intervalMs);
+
+    if (typeof timer.unref === "function") timer.unref();
+
+    return {
+      get lost() {
+        return lost;
+      },
+      stop() {
+        if (stopped) return;
+        stopped = true;
+        clearInterval(timer);
+      },
+    };
   }
 
   async runOnce(): Promise<BatchReport> {
+    this.lastHeartbeatAt = this.now().getTime();
     const now = this.now();
     const due = await this.options.store.findDue(now, this.options.lookaheadMs, this.options.batchSize);
     const dueDepth = await this.options.store.countDue(now, this.options.lookaheadMs);
@@ -91,6 +150,8 @@ export class CrankWorker {
       const started = this.now().getTime();
       let circuitState: CircuitState | undefined;
       let circuitScoped = false;
+      const controller = new AbortController();
+      const heartbeat = this.startLeaseHeartbeat(task.id, controller);
       try {
         circuitScoped = getActionDefinition(task).circuitScoped && task.subscriptionId !== undefined;
         if (circuitScoped && task.subscriptionId !== undefined) {
@@ -109,7 +170,15 @@ export class CrankWorker {
           if (circuitState !== undefined) await beginCircuitProbe(this.options.store, circuitState, now);
         }
 
-        let outcome = await this.options.pipeline.execute(task);
+        let outcome = await this.options.pipeline.execute(task, { signal: controller.signal });
+        if (heartbeat.lost || controller.signal.aborted) {
+          outcome = {
+            status: "failed",
+            kind: "transient",
+            message: `lease lost for task ${task.id}`,
+            retryAt: new Date(this.now().getTime() + this.options.circuit.baseBackoffMs),
+          };
+        }
         if (circuitScoped && task.subscriptionId !== undefined) {
           await this.updateCircuit(task, circuitState, outcome, now);
         }
@@ -136,6 +205,7 @@ export class CrankWorker {
         await this.options.store.recordOutcome(task, outcome, this.now());
         this.record(report, task, outcome, started);
       } finally {
+        heartbeat.stop();
         await this.options.store.releaseLock(key, this.owner);
       }
     }
@@ -144,6 +214,7 @@ export class CrankWorker {
 
   async runForever(signal?: AbortSignal): Promise<void> {
     while (signal?.aborted !== true) {
+      this.lastHeartbeatAt = this.now().getTime();
       try {
         const report = await this.runOnce();
         this.log(
@@ -153,6 +224,7 @@ export class CrankWorker {
         const message = error instanceof Error ? error.message : String(error);
         this.log(`crank cycle failed: ${message}`);
       }
+      this.lastHeartbeatAt = this.now().getTime();
       await this.sleep(this.options.pollIntervalMs);
     }
   }

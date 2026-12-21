@@ -30,6 +30,7 @@ export interface PipelineOptions {
   config: PipelineConfig | CrankConfig;
   sleep?: (milliseconds: number) => Promise<void>;
   now?: () => Date;
+  signal?: AbortSignal;
 }
 
 function hasRestore(simulation: SimulationResult): simulation is SimulationResult & { restorePreamble: RestorePreamble } {
@@ -64,6 +65,9 @@ export class SimulateFirstPipeline {
       lease = await this.options.pool.acquire();
       return await this.executeWithLease(task, definition, lease);
     } catch (error) {
+      if (this.isAborted()) {
+        return this.abortedFailure(task);
+      }
       const classified = classifyError(error);
       if (classified.kind === "already_executed") {
         return { status: "skipped", reason: "already_executed", detail: classified.message };
@@ -82,12 +86,23 @@ export class SimulateFirstPipeline {
     }
   }
 
+  private isAborted(): boolean {
+    return this.options.signal?.aborted === true;
+  }
+
+  private abortedFailure(task: CrankTask): ExecutionOutcome {
+    return this.failure(task, "transient", undefined, "Execution aborted: lease ownership lost");
+  }
+
   private async executeWithLease(
     task: CrankTask,
     definition: ActionDefinition,
     lease: ChannelLease,
   ): Promise<ExecutionOutcome> {
     for (let sequenceAttempt = 0; sequenceAttempt <= 1; sequenceAttempt += 1) {
+      if (this.isAborted()) {
+        return this.abortedFailure(task);
+      }
       let raw = this.options.txFactory.build(task, definition, lease);
       let simulation = await this.options.rpc.simulate(raw);
       let restores = 0;
@@ -97,8 +112,14 @@ export class SimulateFirstPipeline {
         hasRestore(simulation) &&
         restores < this.options.config.maxRestoreAttempts
       ) {
+        if (this.isAborted()) {
+          return this.abortedFailure(task);
+        }
         await this.options.rpc.restoreFootprint(lease, simulation.restorePreamble);
         restores += 1;
+        if (this.isAborted()) {
+          return this.abortedFailure(task);
+        }
         raw = this.options.txFactory.build(task, definition, lease);
         simulation = await this.options.rpc.simulate(raw);
       }
@@ -123,12 +144,22 @@ export class SimulateFirstPipeline {
         return this.failure(task, "transient", undefined, "TTL restore limit exceeded before submission");
       }
 
+      if (this.isAborted()) {
+        return this.abortedFailure(task);
+      }
+
       const assembled = this.options.rpc.assemble(raw, simulation);
       const signed = await this.options.signer.sign(assembled, task, definition, lease);
+      if (this.isAborted()) {
+        return this.abortedFailure(task);
+      }
       let receipt;
       try {
         receipt = await this.options.rpc.submit(signed, simulation.gasStroops);
       } catch (error) {
+        if (this.isAborted()) {
+          return this.abortedFailure(task);
+        }
         if (isBadSequence(error) && sequenceAttempt === 0) {
           lease.invalidate();
           continue;
@@ -138,6 +169,9 @@ export class SimulateFirstPipeline {
       }
 
       const status = await this.poll(receipt.hash);
+      if (this.isAborted()) {
+        return withTransactionDetails(this.abortedFailure(task), receipt.hash, receipt.gasStroops);
+      }
       if (status === "SUCCESS") {
         return { status: "executed", txHash: receipt.hash, gasStroops: receipt.gasStroops };
       }
@@ -160,8 +194,10 @@ export class SimulateFirstPipeline {
   private async poll(hash: string): Promise<TransactionStatus> {
     let delay = this.options.config.pollInitialDelayMs;
     for (let attempt = 0; attempt < this.options.config.pollAttempts; attempt += 1) {
+      if (this.isAborted()) return "PENDING";
       const status = await this.options.rpc.getTransactionStatus(hash);
       if (status === "SUCCESS" || status === "FAILED") return status;
+      if (this.isAborted()) return "PENDING";
       await this.sleep(delay);
       delay = Math.min(delay * 2, this.options.config.pollMaxDelayMs);
     }
