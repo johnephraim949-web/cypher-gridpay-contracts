@@ -716,3 +716,8 @@ mod instance_budget {
         });
     }
 }
+
+// Issue #570: golden XDR snapshot tests live in `test_xdr_snapshots.rs`
+// alongside this storage-key audit.
+#[path = "test_xdr_snapshots.rs"]
+mod test_xdr_snapshots;
